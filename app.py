@@ -136,7 +136,7 @@ def resolve_game_dir(raw: str) -> tuple[Path | None, str | None, str | None]:
                 return c, None, note
     if near is not None:
         return None, ("这个目录里有 client\\aces.vromfs.bin，但缺少 data\\unit-catalog.json：\n"
-                      f"{near}\n可能不是完整的 0.9.5 离线版，或选错了文件夹。"
+                      f"{near}\n可能不是完整的离线版，或选错了文件夹。"
                       "请选择包含 WarThunderOffline.exe、client、data 的那一层。"), None
     return None, ("在这个文件夹里没有找到离线版游戏。\n"
                   "请选择包含 WarThunderOffline.exe、client 和 data 文件夹的那一层（例如 E:\\WarThunderOffline）；"
@@ -262,6 +262,8 @@ class Handler(BaseHTTPRequestHandler):
                    "configured": st is not None, "savedDir": saved,
                    "savedInvalid": saved if (saved and st is None) else None,
                    "logs": st.logs() if st else []}
+            if st is not None:
+                out["versionInfo"] = st.version_info()
             if st is None:
                 sug = suggest_game_dir()
                 if sug and (not saved or Path(sug) != Path(saved)):
@@ -407,9 +409,10 @@ class Handler(BaseHTTPRequestHandler):
             save_config({"game_dir": str(d)})
             with studio_lock:
                 studio = Studio(d, CACHE_DIR, OUT_DIR)
+                version_info = studio.version_info()
             _suggest_state["done"] = True
             _suggest_state["dir"] = str(d)
-            self._json({"ok": True, "gameDir": str(d), "note": note})
+            self._json({"ok": True, "gameDir": str(d), "note": note, "versionInfo": version_info})
             return
         if u.path == "/api/shoot":
             st = get_studio()

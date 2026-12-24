@@ -1,10 +1,10 @@
-# WT 载具工坊（v0.8）
+# WT 载具工坊（v0.9）
 
-> 战争雷霆离线版（0.9.5）的本地 Windows 桌面载具模组工坊 —— 不用 CDK / Blender，在独立客户端里选坦克、改参数、贴 ERA、挂武器、模拟射击并一键导出模组。
+> 战争雷霆离线版的多版本本地 Windows 桌面载具模组工坊 —— 不用 CDK / Blender，在独立客户端里选坦克、改参数、贴 ERA、挂武器、模拟射击并一键导出模组。
 
 ## 介绍
 
-**WT 载具工坊**是一个面向小白和 Mod 制作者的 Windows 桌面客户端，针对《战争雷霆》离线版 0.9.5（WarThunderOffline 0.9.5）制作。它直接读取你电脑上已安装的离线版游戏文件，把真实载具模型、武器和装甲数据解析到本地，用一块可视化面板完成从「看模型」到「导出模组」的全过程：
+**WT 载具工坊**是一个面向小白和 Mod 制作者的 Windows 桌面客户端，针对《战争雷霆》离线版制作（已在 0.9.5 / 2.61.0.11 验证，并参考 WTModTool 自动识别游戏版本与 `mod_loader` 字段白名单，适配不同离线版版本）。它直接读取你电脑上已安装的离线版游戏文件，把真实载具模型、武器和装甲数据解析到本地，用一块可视化面板完成从「看模型」到「导出模组」的全过程：
 
 - **选车**：左侧按「国家 → 军种」筛选，显示中文称号，同一军种下按权重（BR）从低到高排序（不按轻/中/重/主战车型分组），支持按中文名或内部 id 搜索。
 - **看模型**：中间 3D 视口使用游戏真实模型 + PBR 贴图，可旋转、缩放、平移并重置视角。
@@ -18,6 +18,8 @@
 ## 界面预览
 
 ![首次启动：先设置离线版游戏目录](preview_v8_setup.png)
+
+![左下角显示当前游戏版本与模组字段适配](preview_v9_version.png)
 
 ![T-80BVM 车体侧面贴 4 块真实化石侧裙软包](preview_v7_bvm_bags.png)
 
@@ -34,14 +36,14 @@
 
 ## 下载与安装（使用者看这里）
 
-1. 打开 GitHub 仓库 [mjwlemon/WarThunder-Vehicle-Studio](https://github.com/mjwlemon/WarThunder-Vehicle-Studio)，在右侧 **Releases** 里下载最新版的 `WTVehicleStudio-v0.8-win64.zip`（或其他人分享给你的同一个压缩包）。
+1. 打开 GitHub 仓库 [mjwlemon/WarThunder-Vehicle-Studio](https://github.com/mjwlemon/WarThunder-Vehicle-Studio)，在右侧 **Releases** 里下载最新版的 `WTVehicleStudio-v0.9-win64.zip`（或其他人分享给你的同一个压缩包）。
 2. 把压缩包**完整解压**到任意位置（例如 `D:\Tools\WTVehicleStudio`），不要只把 exe 单独拖出来——`WTVehicleStudio.exe` 必须和同目录的 `_internal` 文件夹放在一起。
 3. 双击 `WTVehicleStudio.exe`。**第一次打开会进入「先告诉工坊：离线版游戏装在哪里？」引导页**，按下面步骤填写一次游戏目录即可，以后打开不用再填。
 4. 运行环境：Windows 10 / 11 64 位，系统自带 Edge WebView2 Runtime（Win11 默认有，Win10 一般随 Edge 已安装）。不需要安装 Python，也不需要联网。
 
 ## 操作流程
 
-1. **下载并解压**：从 GitHub Releases 下载 `WTVehicleStudio-v0.8-win64.zip`，完整解压到任意位置（例如 `D:\Tools\WTVehicleStudio`）。确认 `WTVehicleStudio.exe` 和同层的 `_internal` 文件夹放在一起，不要只拖 exe。
+1. **下载并解压**：从 GitHub Releases 下载 `WTVehicleStudio-v0.9-win64.zip`，完整解压到任意位置（例如 `D:\Tools\WTVehicleStudio`）。确认 `WTVehicleStudio.exe` 和同层的 `_internal` 文件夹放在一起，不要只拖 exe。
 2. **首次设置游戏目录**：双击 `WTVehicleStudio.exe` → 在引导页点「浏览文件夹…」选择离线版根目录（包含 `WarThunderOffline.exe`、`client\aces.vromfs.bin`、`data\unit-catalog.json` 的那一层）→ 点「确认并开始使用」。选到上一层或 `client` 子目录会自动定位；选错会给出中文提示，不会写入错误配置。
 3. **等待首次索引**：首次启动会建立资产索引并导出第一台载具（冷缓存约 2–4 分钟，取决于硬盘与 CPU），之后每台约 5–15 秒；界面会显示加载进度。
 4. **选择载具**：左侧先选国家，再选军种；同一军种下的载具按权重（BR）从低到高排列，可搜索中文称号或内部 id。点击载具后中间显示 3D 预览，右侧进入编辑层。
@@ -58,6 +60,18 @@
 6. **导出模组**：切到「导出」页填写模组 id → 生成 `Mod\<模组 id>\`（`mod.json`、`vehicles.json`、`native\*.blk`，按需附带 `era_placements.json` / `mounted_weapons.json`）→ 核对实际生效的修改条目。
 7. **进游戏启用**：启动离线版 → 模组管理器 → 刷新 → 启用刚生成的模组（默认 `defaultEnabled: false`）→ 正常退出并重新启动游戏。修改或停用模组也在模组管理器中操作。
 8. **再次使用 / 换目录**：以后打开工坊直接进入载具列表；想换游戏目录点左下角「更换目录」。配置与缓存位于 `%LOCALAPPDATA%\WTVehicleStudio\`（`config.json`、`cache\`、`output\`），删除后会自动重建。
+
+## v0.9 新增：多游戏版本适配（参考 WTModTool）
+
+工坊不再只写死离线版 0.9.5 / 2.61.0.11，而是像 WTModTool 一样在每次启动、换目录时现场探测本机游戏版本：
+
+- **识别游戏版本**：读取 `data\client-build.json` 的 `clientVersion`；读不到时按 `resourceBuild.baseAcesArchive` → `data\client-base\<版本>\aces.vromfs.bin` → 扫描 `client-base` 的顺序定位基础资源包，并从 `vromfs` 文件头反推资源版本；界面左下角游戏目录下方会显示当前版本（如 `离线版 2.61.0.11 · 公共字段 schema`），鼠标悬停可看完整探测详情。
+- **读取 `mod_loader` 白名单**：解析 `backend\mod_loader.py` 的 `allowed = {...}`，区分三种 schema：
+  - `0.9.5+ 新 schema`（白名单含 `techTreeBeside` 等字段）；
+  - `0.9.5 旧 schema`（白名单含 `country` / `gold` / `shopAnchor`）；
+  - `公共字段 schema`（仅 `id/base/displayName/silver/research/battleRating/rank/nativeFile`，例如本机 2.61.0.11）。
+- **导出自动适配**：生成 `vehicles.json` 时按当前版本白名单过滤载具字段，只写游戏 `mod_loader` 认的字段，避免因多写字段导致整包模组加载失败；导出结果会附带 `versionInfo` 说明本次适配版本与 schema。旧版 / 新版 / 白名单缺失时都保守回退到公共字段，不影响原有功能。
+- **只读探测**：所有版本探测只读取游戏文件，不修改游戏目录；模型、贴图、ERA 与音效仍按当前游戏目录里的实际文件动态提取，切换版本后重新选目录即可。
 
 ## v0.8 新增：首次启动引导设置游戏目录
 
@@ -155,11 +169,12 @@
 - `app.py`、`core/`、`web/`、`build.ps1`、`WTVehicleStudio.spec`：工坊自身的全部源码与打包脚本。
 - `vendor.zip`：运行与打包所需的第三方组件（wt-asset-explorer / Dagor Asset Explorer / WOP 解析器 / Three.js / 中文本地化表等，遵循各自原有许可）。从源码构建前先把它解压到项目根目录，会还原 `vendor/` 与 `web/vendor/`。
 - 仓库根目录的 `preview_*.png`：界面预览截图（`preview_v8_setup.png` 为 v0.8 首次启动引导页，`preview_v7_bvm_bags.png` 为 T-80BVM 化石软包贴片，`preview_v7_bvm_bag_shoot.png` 为模拟射击拦截结果）。
-- 仓库不包含游戏本体、游戏导出的模型缓存和打包产物；可直接运行的完整程序在 Releases 的 `WTVehicleStudio-v0.8-win64.zip` 里。从源码构建：安装 Python 3.11+ 后，解压 `vendor.zip` 到项目根目录，再执行 `pip install -r requirements.txt` 与 `powershell -File build.ps1`。
+- 仓库不包含游戏本体、游戏导出的模型缓存和打包产物；可直接运行的完整程序在 Releases 的 `WTVehicleStudio-v0.9-win64.zip` 里。从源码构建：安装 Python 3.11+ 后，解压 `vendor.zip` 到项目根目录，再执行 `pip install -r requirements.txt` 与 `powershell -File build.ps1`。
 
 ## 实现
 
-- `app.py`：pywebview（Edge WebView2）开窗口 + 本地随机端口 HTTP 服务；`--serve` 仅起服务；`--decode-blk` 作为独立子进程解码单个原生 BLK（规避解析库同进程二次解码卡死）。主要路由：`GET /api/status`（含 `configured/savedDir/savedInvalid/suggestedDir`）、`POST /api/set_game`（校验并保存目录）、`POST /api/pick_dir`（Windows 文件夹选择框）、`GET /api/shells?unit=`、`POST /api/shoot`、`GET /api/era_templates?unit=`（v0.6 起替代旧 `/api/era_template`）、`GET /api/module_model?unit=&kind=xray|dmg`、`GET /api/module_info?unit=`、`/api/export`、`/api/mod/create`。首次启动不会自动采用探测结果，必须由用户在引导页确认目录后才会创建 `Studio`。
+- `app.py`：pywebview（Edge WebView2）开窗口 + 本地随机端口 HTTP 服务；`--serve` 仅起服务；`--decode-blk` 作为独立子进程解码单个原生 BLK（规避解析库同进程二次解码卡死）。主要路由：`GET /api/status`（含 `configured/savedDir/savedInvalid/suggestedDir/versionInfo`）、`POST /api/set_game`（校验并保存目录，返回版本适配信息）、`POST /api/pick_dir`（Windows 文件夹选择框）、`GET /api/shells?unit=`、`POST /api/shoot`、`GET /api/era_templates?unit=`（v0.6 起替代旧 `/api/era_template`）、`GET /api/module_model?unit=&kind=xray|dmg`、`GET /api/module_info?unit=`、`/api/export`、`/api/mod/create`。首次启动不会自动采用探测结果，必须由用户在引导页确认目录后才会创建 `Studio`。
+- `core/version_compat.py`（v0.9 新增）：参考 WTModTool 的 `clientVersion` + `archive_version()` + `mod_loader.py` 白名单思路，探测游戏版本、基础资源包版本与模组 schema，并按白名单过滤 `vehicles.json` 字段。
 - `core/exporter.py`：包装 wt-asset-explorer 的 `wtx.assets`，读取离线版 GRP 导出 GLB；`export_module_model()` 导出 `<model>_xray` / `_dmg`；`export_era_templates()` 从实装 ERA 的供体载具提取真实 `ex_era_*` 砖（缓存到 `output/era_real/`）；共用基型载具回退读取单位 BLK `model` 字段。
 - `core/era_real.py`（v0.6 新增）：`ERA_REAL_SPECS` 定义 14 种真实 ERA 模块（家族/变体/供体载具/节点/对应 DamageParts 段）；从游戏原生 GLB 提取单个 `ex_era_*` 节点为独立小 GLB（保留顶点/法线/UV/材质，基础色贴图缩到 ≤1024 后内嵌 JPEG），并计算真实尺寸。
 - `core/ballistics.py`：弹药解析（`weapon_txt` 缓存）、De Marre / Lanz-Odermatt / 破甲战斗部穿深、空气阻力降速、斜穿/跳弹、DamageParts 装甲段与 ERA 真实防护（本车段 + 贴点方位）、ERA 拦截判定与单位命中求解。
@@ -181,6 +196,7 @@
 - 换主炮会改变口径/弹道/音效/射速，但不会自动替换炮管外形模型。
 - 换底模为实验性，骨架/伤害模型差异太大时可能错位或加载失败，请先在离线试驾验证。
 - 首次打开会建立资产索引并导出第一台载具（冷缓存实测约 2–4 分钟，视硬盘与 CPU 而定），之后每台约 5–15 秒；首次解码某台载具/武器 BLK 需几秒，之后走缓存；首次进入 ERA 页会生成 14 种真实模块，约 5–10 秒；首次进入模拟射击需解码 `damage_model/armor_classes.blk`（约 1–2 秒）。
+- 多版本适配目前采用与 WTModTool 类似的版本识别 + `mod_loader` 白名单探测：对白名单字段变化、目录结构与资源包位置变化有效；若未来版本大幅改动模型/GRP/BLK 格式，仍可能需要补充解析规则。当前仅用本机离线版 2.61.0.11 实测，并用模拟目录验证了 0.9.5 旧/新 schema 与白名单缺失场景。
 - 需要系统自带 Edge WebView2 Runtime（Win11 默认有）。
 
 ## 开发
