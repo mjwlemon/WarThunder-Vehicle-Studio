@@ -3177,9 +3177,25 @@ $('autoRotate').addEventListener('change', (e) => { controls.autoRotate = e.targ
 $('wireframe').addEventListener('change', (e) => applyWireframe(e.target.checked));
 $('reloadBtn').addEventListener('click', () => { if (S.activeUnit) exportAndShow(S.activeUnit, { force: true, label: S.previewUnit ? undefined : undefined }); });
 /* ================= 首次启动引导 / 游戏目录设置 ================= */
+function renderVersionInfo(v) {
+  const el = $('gameVersion'); if (!el) return;
+  if (!v || !v.summary) { el.textContent = ''; el.title = ''; return; }
+  el.textContent = v.summary;
+  const lines = [
+    '客户端版本：' + (v.clientVersion || '未读到'),
+    '资源包头版本：' + (v.archiveVersion || '未知'),
+    '基础资源包版本：' + (v.baseAcesVersion || '未找到'),
+    '模组字段适配：' + (v.modSchemaLabel || '未识别'),
+    'mod_loader 白名单：' + ((v.allowedFields || []).join(', ') || '未知'),
+  ];
+  (v.notes || []).forEach(n => lines.push('· ' + n));
+  el.title = lines.join('\n');
+}
+
 function showSetupGate(s) {
   $('setupGate').classList.remove('hidden');
   $('gamePath').textContent = '游戏目录：未设置'; $('gamePath').title = '';
+  renderVersionInfo(null);
   $('setupErr').textContent = '';
   const sug = $('setupSuggest');
   if (s && s.suggestedDir) {
@@ -3268,6 +3284,7 @@ async function pollLogs() {
     if (s.gameDir && $('setupGate').classList.contains('hidden')) {
       const txt = '游戏目录：' + s.gameDir;
       if ($('gamePath').textContent !== txt) { $('gamePath').textContent = txt; $('gamePath').title = s.gameDir; }
+      if (s.versionInfo) renderVersionInfo(s.versionInfo);
     }
     if (s.logs && s.logs.length) $('logs').textContent = s.logs[s.logs.length - 1];
   } catch (_) {}
@@ -3281,10 +3298,12 @@ async function boot() {
   if (!s.gameDir) { showSetupGate(s); return; }
   $('setupGate').classList.add('hidden');
   $('gamePath').textContent = '游戏目录：' + s.gameDir; $('gamePath').title = s.gameDir;
+  renderVersionInfo(s.versionInfo);
   const r = await apiGet('/api/vehicles');
   if (!r.ok) {
     $('navPanel').innerHTML = `<div class="nav-title">载具目录读取失败：${esc(r.error || '')}<br/>可以点左下角「更换目录」重新选择离线版根目录。</div>`;
     $('gamePath').textContent = '游戏目录：读取失败';
+    renderVersionInfo(null);
     return;
   }
   S.vehicles = r.items; S.byId = {}; r.items.forEach(v => S.byId[v.id] = v);
