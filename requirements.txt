@@ -1,0 +1,7 @@
+pywebview>=5.0
+Pillow>=11.3
+numpy>=1.26
+zstandard>=0.22
+construct>=2.10
+pygltflib>=1.16
+pyinstaller>=6.0
