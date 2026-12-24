@@ -1,0 +1,19 @@
+# 本机配置（含游戏目录路径）与调试文件
+/config.json
+*.out
+*.err
+/blk_*.txt
+/us_*.txt
+/weapon_probe.txt
+/shot*.png
+/dbg.*
+
+# 构建产物、缓存与游戏导出资产（不要提交）
+/build/
+/dist/
+/cache/
+/output/
+/release/
+__pycache__/
+*.pyc
+.vscode/
