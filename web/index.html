@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WT 载具工坊</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "/static/vendor/three/three.module.js",
+      "three/addons/": "/static/vendor/three/addons/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="brand">
+        <div class="logo">WT</div>
+        <div>
+          <div class="brand-title">载具工坊</div>
+          <div class="brand-sub">离线版 · 模型预览与编辑</div>
+        </div>
+      </div>
+      <div class="search-box">
+        <input id="search" type="text" placeholder="搜索载具名称，如 虎式 / M2A4" autocomplete="off" />
+      </div>
+      <div id="breadcrumb" class="breadcrumb"></div>
+      <div id="navPanel" class="nav-panel"></div>
+      <div id="vehiclePanel" class="vehicle-panel hidden">
+        <div class="list-head"><button id="backBtn" class="link-btn">← 返回</button><span id="listCount"></span></div>
+        <div id="vehicleList" class="vehicle-list"></div>
+      </div>
+      <div class="sidebar-foot">
+        <div id="gamePath" class="game-path" title="">游戏目录：未设置</div>
+        <button id="changeGame" class="link-btn">更换目录</button>
+      </div>
+    </aside>
+
+    <main id="viewport-wrap">
+      <canvas id="viewer"></canvas>
+
+      <div id="topbar">
+        <div class="vehicle-title">
+          <div id="vName">从左侧选择一台载具</div>
+          <div id="vMeta" class="vehicle-meta"></div>
+        </div>
+        <div class="actions">
+          <label class="switch"><input type="checkbox" id="autoRotate" checked /> 自动旋转</label>
+          <label class="switch"><input type="checkbox" id="wireframe" /> 线框</label>
+          <button id="reloadBtn" class="btn ghost">重新导出</button>
+        </div>
+      </div>
+
+      <div id="welcome">
+        <div class="welcome-card">
+          <div class="welcome-badge">PBR 预览 + 编辑层</div>
+          <h1>选国家 → 选军种 → 选载具</h1>
+          <p>在左侧按国家、军种筛选，载具列表直接按权重（BR）从低到高排序，点选后从离线版 GRP 导出带材质贴图的模型。<br/>右侧可改武器、装甲、音效、自由贴 ERA 砖、加入另一辆供体坦克并把它的武器挂到主坦克上，也能切换模块化组件视图（外观分色 + 游戏 _xray 内部模块），或模拟射击。</p>
+          <div class="welcome-steps">
+            <div><b>1</b> 左侧：苏联 → 陆军 → 选择 T-72B3</div>
+            <div><b>2</b> 中间：旋转 / 缩放查看带贴图的坦克</div>
+            <div><b>3</b> 右侧：组件视图 / 挂载武器 / ERA 贴片 → 模拟射击 → 导出模组</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="loading" class="hidden">
+        <div class="spinner"></div>
+        <div id="loadingTitle">正在导出模型…</div>
+        <div id="loadingSub">首次打开需建立资产索引（约 1–3 分钟），之后每台约 5–15 秒</div>
+      </div>
+
+      <div id="aimHint" class="aim-hint hidden"></div>
+      <div id="shotToast" class="shot-toast hidden"></div>
+      <div id="modelStats" class="stats hidden"></div>
+      <div id="logs" class="logs"></div>
+    </main>
+
+    <aside id="editorPanel">
+      <div class="editor-head">
+        <div>
+          <div class="editor-title">编辑层</div>
+          <div id="editorSub" class="editor-sub">选择陆军载具后可用</div>
+        </div>
+        <button id="resetEdits" class="btn ghost small hidden">还原</button>
+      </div>
+      <div id="editorEmpty" class="editor-empty">还没有选中载具。<br/>左侧选一台陆军坦克/装甲车即可编辑。</div>
+      <div id="editorBody" class="hidden">
+        <div id="editorTabs" class="tabs">
+          <button data-tab="basic" class="active">基础</button>
+          <button data-tab="weapons">武器</button>
+          <button data-tab="armor">装甲</button>
+          <button data-tab="era">ERA 贴片</button>
+          <button data-tab="mount">挂载</button>
+          <button data-tab="modules">组件</button>
+          <button data-tab="sound">音效</button>
+          <button data-tab="shoot">模拟射击</button>
+          <button data-tab="model">模型</button>
+          <button data-tab="export">导出</button>
+        </div>
+        <div class="tab-body">
+          <div id="tab-basic" class="tab-page"></div>
+          <div id="tab-weapons" class="tab-page hidden"></div>
+          <div id="tab-armor" class="tab-page hidden"></div>
+          <div id="tab-era" class="tab-page hidden"></div>
+          <div id="tab-mount" class="tab-page hidden"></div>
+          <div id="tab-modules" class="tab-page hidden"></div>
+          <div id="tab-sound" class="tab-page hidden"></div>
+          <div id="tab-shoot" class="tab-page hidden"></div>
+          <div id="tab-model" class="tab-page hidden"></div>
+          <div id="tab-export" class="tab-page hidden"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="setupGate" class="setup-gate hidden">
+    <div class="setup-card">
+      <div class="setup-head">
+        <div class="logo">WT</div>
+        <div>
+          <div class="setup-kicker">首次使用 · 只需设置一次</div>
+          <h1>先告诉工坊：离线版游戏装在哪里？</h1>
+        </div>
+      </div>
+      <p class="setup-lead">工坊需要读取战争雷霆离线版（0.9.5）里的模型和参数。所有文件都只在本机读取，不会上传，也不会改动游戏本体。</p>
+      <div class="setup-guide">
+        <div class="setup-step"><b>1</b><div><strong>找到离线版文件夹</strong><span>里面能看到 <code>WarThunderOffline.exe</code>、<code>client</code>、<code>data</code>、<code>Mod</code> 这几项</span></div></div>
+        <div class="setup-step"><b>2</b><div><strong>点「浏览文件夹…」选中它</strong><span>选它的上一层也没关系，工坊会自动往里找；也可以直接把路径粘贴到下面</span></div></div>
+        <div class="setup-step"><b>3</b><div><strong>点「确认并开始使用」</strong><span>验证通过后会记住这个目录，以后再打开不用重新填写</span></div></div>
+      </div>
+      <div id="setupSuggest" class="setup-suggest hidden"></div>
+      <div class="setup-input-row">
+        <input id="setupPath" type="text" placeholder="例如 E:\WarThunderOffline 或 D:\Games\WarThunderOffline" autocomplete="off" spellcheck="false" />
+        <button id="setupBrowse" class="btn ghost">浏览文件夹…</button>
+      </div>
+      <div id="setupErr" class="setup-err"></div>
+      <div class="setup-actions">
+        <button id="setupOk" class="btn primary">确认并开始使用</button>
+      </div>
+      <div class="setup-foot">找不到？在离线版目录里能看到 <code>WarThunderOffline.exe</code>，就选它所在的这一层文件夹。</div>
+    </div>
+  </div>
+
+  <div id="modal" class="modal hidden">
+    <div class="modal-card">
+      <h2>选择离线版根目录</h2>
+      <p>选包含 <code>WarThunderOffline.exe</code>、<code>client</code>、<code>data</code> 的那一层；选它的上一层也可以，工坊会自动往里找。</p>
+      <div class="modal-row">
+        <input id="modalPath" type="text" placeholder="例如 E:\WarThunderOffline" autocomplete="off" spellcheck="false" />
+        <button id="modalBrowse" class="btn ghost">浏览文件夹…</button>
+      </div>
+      <div class="modal-actions">
+        <button id="modalCancel" class="btn ghost">取消</button>
+        <button id="modalOk" class="btn primary">确定</button>
+      </div>
+      <div id="modalErr" class="modal-err"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
