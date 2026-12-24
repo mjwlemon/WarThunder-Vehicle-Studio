@@ -297,6 +297,11 @@ class Studio:
         self._editor = None
         self._lock = threading.RLock()
         self._status: list[str] = []
+        from .version_compat import detect_game_compat
+        self.compat = detect_game_compat(self.game_dir)
+
+    def version_info(self) -> dict:
+        return dict(self.compat or {})
 
     @property
     def editor(self):

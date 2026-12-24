@@ -890,6 +890,13 @@ class Editor:
         if edits.get("research") not in (None, ""):
             veh["research"] = int(edits["research"])
 
+        # 版本适配：按当前游戏 backend/mod_loader.py 的白名单过滤字段，避免多写字段导致整包加载失败
+        from .version_compat import detect_game_compat, filter_vehicle_fields
+        compat = self.studio.version_info() if self.studio is not None else detect_game_compat(self.game_dir)
+        veh, dropped_fields = filter_vehicle_fields(veh, compat)
+        if dropped_fields:
+            applied.append("按当前版本 mod_loader 白名单省略字段：" + "、".join(dropped_fields))
+
         mod_dir = self.game_dir / "Mod" / mod_id
         if mod_dir.exists():
             return {"ok": False, "error": f"Mod/{mod_id} 已存在，请换一个模组 id"}
@@ -920,4 +927,7 @@ class Editor:
             }, ensure_ascii=False, indent=2), "utf-8")
         return {"ok": True, "modId": mod_id, "dir": str(mod_dir), "newUnit": new_unit,
                 "vehicle": veh, "applied": applied, "manifest": manifest,
+                "versionInfo": {"summary": compat.get("summary"), "modSchema": compat.get("modSchema"),
+                                "modSchemaLabel": compat.get("modSchemaLabel"),
+                                "clientVersion": compat.get("clientVersion")},
                 "eraPlacements": len(clean_placements), "mountedWeapons": len(clean_mounts)}
