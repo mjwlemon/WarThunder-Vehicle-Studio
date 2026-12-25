@@ -19,7 +19,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.exporter import Studio, find_game_dir
-from core import ballistics
 
 FROZEN = getattr(sys, "frozen", False)
 WEB_DIR = (Path(sys._MEIPASS) / "web") if FROZEN and hasattr(sys, "_MEIPASS") else (ROOT / "web")
@@ -363,21 +362,6 @@ class Handler(BaseHTTPRequestHandler):
                 traceback.print_exc()
                 self._json({"ok": False, "error": f"{type(e).__name__}: {e}"}, 500)
             return
-        if path == "/api/shells":
-            st = get_studio()
-            if st is None:
-                return self._json({"ok": False, "error": "未找到离线版游戏目录"}, 400)
-            qs = urllib.parse.parse_qs(u.query)
-            unit = (qs.get("unit") or [""])[0].strip()
-            if not unit:
-                return self._json({"ok": False, "error": "缺少 unit"}, 400)
-            try:
-                self._json(ballistics.get_shells(st.editor, unit))
-            except Exception as e:
-                import traceback
-                traceback.print_exc()
-                self._json({"ok": False, "error": f"{type(e).__name__}: {e}"}, 500)
-            return
         if path == "/api/era_templates":
             st = get_studio()
             if st is None:
@@ -490,21 +474,6 @@ class Handler(BaseHTTPRequestHandler):
             _suggest_state["done"] = True
             _suggest_state["dir"] = str(d)
             self._json({"ok": True, "gameDir": str(d), "note": note, "versionInfo": version_info})
-            return
-        if u.path == "/api/shoot":
-            st = get_studio()
-            if st is None:
-                return self._json({"ok": False, "error": "未找到离线版游戏目录"}, 400)
-            unit = str(body.get("unit", "")).strip()
-            if not unit:
-                return self._json({"ok": False, "error": "缺少 unit"}, 400)
-            try:
-                res = ballistics.shoot(st.editor, unit, body)
-            except Exception as e:
-                import traceback
-                traceback.print_exc()
-                res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
-            self._json(res)
             return
         if u.path == "/api/mod/create":
             st = get_studio()
