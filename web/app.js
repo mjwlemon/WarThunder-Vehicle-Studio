@@ -38,12 +38,6 @@ const S = {
   eraCatalogToken: 0,
   eraTemplates: {},
   eraTemplateLoading: {},
-  // 模拟射击
-  shoot: {
-    unit: null, shells: null, loading: false, shellId: null,
-    distance: 300, zone: 'auto', mode: false, busy: false, result: null,
-    platformId: 'main', weaponFile: null,
-  },
   // 外车武器挂载
   mounts: [],
   nextMountId: 1,
@@ -75,6 +69,10 @@ const S = {
     parts: [],           // 全部模块（外观 + 已加载的 _xray 内部模块）
     meshPart: new Map(), // mesh -> part
     selectedId: null,
+    selectedIds: [],     // 组件页多选（A + 左键框选累加）
+    aHeld: false,
+    boxDrag: null,
+    moveLastPos: null,
     helper: null,
     infoMap: null,
     infoList: null,
@@ -122,11 +120,9 @@ ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground)
 const grid = new THREE.GridHelper(60, 60, 0x33465c, 0x1c2733);
 grid.material.opacity = 0.5; grid.material.transparent = true; scene.add(grid);
 
-// ERA 贴片与射击特效分组（独立于 modelRoot，避免切换模型时被误释放）
+// ERA 贴片分组（独立于 modelRoot，避免切换模型时被误释放）
 const eraGroup = new THREE.Group();
 scene.add(eraGroup);
-const fxGroup = new THREE.Group();
-scene.add(fxGroup);
 // 外车武器挂载：挂载物统一放在场景坐标（与主坦克同一坐标系），可实时改 XYZ
 const mountGroup = new THREE.Group();
 scene.add(mountGroup);
@@ -140,7 +136,21 @@ gizmo.setSize(0.85);
 gizmo.setSpace('world');
 const gizmoHelper = gizmo.getHelper();
 gizmoHelper.visible = false;
+// 三轴手柄始终画在模型上层，避免选中车体内部组件时箭头被网格挡住
+gizmoHelper.traverse(o => {
+  if (o.material) {
+    (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => {
+      if (m) { m.depthTest = false; m.depthWrite = false; }
+    });
+  }
+  o.renderOrder = 1000;
+});
 scene.add(gizmoHelper);
+// 组件页多选移动用的临时枢轴（只移动选中组件的全部网格，不改模型层级）
+const modMoveRoot = new THREE.Object3D();
+modMoveRoot.name = 'mod_move_root';
+modMoveRoot.visible = false;
+scene.add(modMoveRoot);
 gizmo.addEventListener('dragging-changed', (e) => {
   controls.enabled = !e.value;
   if (e.value) { controls.autoRotate = false; const ar = $('autoRotate'); if (ar) ar.checked = false; }
@@ -158,12 +168,20 @@ gizmo.addEventListener('objectChange', () => {
   } else if (tgt.kind === 'era') {
     const p = S.placements.find(x => x.id === tgt.id); if (!p) return;
     p.q = [obj.quaternion.x, obj.quaternion.y, obj.quaternion.z, obj.quaternion.w];
+  } else if (tgt.kind === 'module') {
+    if (!S.mod || !S.mod.entered || !S.mod.selectedIds || !S.mod.selectedIds.length) return;
+    const last = S.mod.moveLastPos;
+    if (!last) { S.mod.moveLastPos = obj.position.clone(); return; }
+    const delta = obj.position.clone().sub(last);
+    if (delta.lengthSq() < 1e-12) return;
+    applyModuleMoveDelta(delta);
+    S.mod.moveLastPos.copy(obj.position);
+    modUpdateSelectionHelper();
   }
 });
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let ghostBrick = null;
-const fxItems = [];
 const ERA_FALLBACK_CLASSES = [
   { class: 'ERA_K_I', label: '接触-1（Kontakt-1）' },
   { class: 'ERA_K_V', label: '接触-5（Kontakt-5）' },
@@ -181,7 +199,7 @@ new ResizeObserver(resize).observe(canvas);
 let lastT = performance.now();
 function tick(t) {
   requestAnimationFrame(tick);
-  lastT = t; resize(); controls.update(); updateFx(t); renderer.render(scene, camera);
+  lastT = t; resize(); controls.update(); renderer.render(scene, camera);
 }
 requestAnimationFrame(tick);
 
@@ -324,6 +342,67 @@ $('backBtn').addEventListener('click', () => {
 $('search').addEventListener('input', (e) => { S.kw = e.target.value; renderNav(); });
 
 /* ================= 选择载具 ================= */
+function setSidebarCollapsed(collapsed) {
+  const sb = $('sidebar'), btn = $('sidebarToggle');
+  if (!sb || !btn) return;
+  sb.classList.toggle('collapsed', !!collapsed);
+  btn.textContent = collapsed ? '☰ 载具列表' : '⟨ 收起列表';
+  btn.title = collapsed ? '展开左侧载具列表' : '收起左侧载具列表';
+  btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  // 侧栏宽度动画结束后让 3D 视口按新宽度重算一次
+  setTimeout(() => { if (typeof resize === 'function') resize(); }, 260);
+}
+$('sidebarToggle').addEventListener('click', () => {
+  setSidebarCollapsed(!$('sidebar').classList.contains('collapsed'));
+});
+
+/* 编辑层面板宽度可左右拖动，双击恢复默认 */
+const EDITOR_W_DEFAULT = 392, EDITOR_W_MIN = 300, EDITOR_W_MAX = 760;
+function applyEditorWidth(width, save = true) {
+  const panel = $('editorPanel');
+  if (!panel) return;
+  const maxByWindow = Math.max(EDITOR_W_MIN, window.innerWidth - 260);
+  const w = Math.round(Math.max(EDITOR_W_MIN, Math.min(EDITOR_W_MAX, maxByWindow, width || EDITOR_W_DEFAULT)));
+  panel.style.width = w + 'px';
+  if (save) { try { localStorage.setItem('wt_editor_panel_width', String(w)); } catch (_) {} }
+  if (typeof resize === 'function') requestAnimationFrame(() => resize());
+}
+(function initEditorResizer() {
+  const panel = $('editorPanel'), rz = $('editorResizer');
+  if (!panel || !rz) return;
+  try {
+    const saved = Number(localStorage.getItem('wt_editor_panel_width'));
+    if (saved >= EDITOR_W_MIN) applyEditorWidth(saved, false);
+  } catch (_) {}
+  let dragging = false, startX = 0, startW = 0;
+  rz.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    startX = e.clientX;
+    startW = panel.getBoundingClientRect().width;
+    document.body.classList.add('editor-resizing');
+    try { rz.setPointerCapture(e.pointerId); } catch (_) {}
+    e.preventDefault();
+  });
+  rz.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    // 左边缘往左拖 → 面板变宽；往右拖 → 面板变窄
+    applyEditorWidth(startW + (startX - e.clientX));
+  });
+  const endDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    document.body.classList.remove('editor-resizing');
+    try { if (rz.hasPointerCapture(e.pointerId)) rz.releasePointerCapture(e.pointerId); } catch (_) {}
+  };
+  rz.addEventListener('pointerup', endDrag);
+  rz.addEventListener('pointercancel', endDrag);
+  rz.addEventListener('dblclick', () => applyEditorWidth(EDITOR_W_DEFAULT));
+  window.addEventListener('resize', () => {
+    const cur = parseFloat(panel.style.width);
+    if (cur) applyEditorWidth(cur, false);
+  });
+})();
+
 function selectVehicle(v, fromSearch = false) {
   if (fromSearch) { S.kw = ''; $('search').value = ''; S.nav = { country: v.isMod ? MOD_COUNTRY : v.countryLabel, group: v.isMod ? null : v.group }; renderNav(); }
   else if (v.isMod && S.nav.country !== MOD_COUNTRY) { S.nav = { country: MOD_COUNTRY, group: null }; renderNav(); }
@@ -338,8 +417,8 @@ function selectVehicle(v, fromSearch = false) {
   $('vMeta').textContent = `${v.countryLabel} · ${v.groupLabel} · ${v.classLabel} · 等级 ${v.rank} · 权重 ${v.br}${modMeta}`;
   $('welcome').classList.add('hidden');
   renderNav();
-  // 3D 与编辑层并行加载
-  exportAndShow(v.id);
+  // 3D 与编辑层并行加载；模型加载成功后自动收起左侧载具列表
+  exportAndShow(v.id, { collapseSidebar: true });
   loadSchema(v.id);
 }
 
@@ -351,6 +430,7 @@ async function exportAndShow(unit, opts = {}) {
     const res = await apiPost('/api/export', { unit, force: !!opts.force });
     if (!res.ok) throw new Error(res.error || '导出失败');
     await loadGlb(res.url, opts.label || unit);
+    if (opts.collapseSidebar) setSidebarCollapsed(true);
   } catch (e) {
     showLoading('出错了', e.message || String(e), 2200);
   } finally {
@@ -518,7 +598,7 @@ function freshEdits(s) {
 
 const TAB_BUILDERS = {
   basic: buildBasic, weapons: buildWeapons, armor: buildArmor, era: buildEra, mount: buildMount,
-  modules: buildModules, sound: buildSound, shoot: buildShoot, model: buildModel, export: buildExport,
+  modules: buildModules, sound: buildSound, model: buildModel, export: buildExport,
 };
 function renderTab() {
   const s = S.schema, e = S.edits;
@@ -550,7 +630,6 @@ $('resetEdits').addEventListener('click', () => {
   clearMountedWeapons();
   S.edits = freshEdits(S.schema);
   S.exportResult = null;
-  S.shoot.result = null;
   renderTab();
 });
 
@@ -703,8 +782,37 @@ function buildWeapons(page, s, e) {
     }
     page.append(card);
   });
+  if (S.mounts.length) {
+    const sec = document.createElement('div'); sec.className = 'section';
+    sec.innerHTML = `<div class="section-title">已安装的挂载武器 <span class="chip">${S.mounts.length} 件 · 已绑定主坦克</span></div>`;
+    const tip = document.createElement('div'); tip.className = 'section-note'; tip.style.marginTop = '0'; tip.style.marginBottom = '7px';
+    tip.textContent = '这些武器已安装在主坦克上并绑定：模型会保留在所有编辑页面里，本列表会与「挂载」页实时同步。删除或调整位置请回到「挂载」页操作。';
+    sec.append(tip);
+    S.mounts.forEach(m => {
+      const card = document.createElement('div'); card.className = 'weapon-card';
+      const chips = [`<span class="chip">${m.pair ? '左右成对 · 间距 ' + Number(m.spacing ?? m.initSpacing ?? 0).toFixed(2) + 'm' : '外车绑定'}</span>`,
+        m.weaponType === 'missile' ? '<span class="chip">导弹发射架</span>' : '',
+        m.weaponType === 'missile' && m.weaponFile ? `<span class="chip">${esc(m.weaponLabel || '导弹')} ×${esc(m.weaponBullets || (m.weaponShells || []).length || '?')}</span>` : ''].join('');
+      card.innerHTML = `<div class="weapon-head"><span class="weapon-role">${esc(m.label)}</span><span>${chips}</span></div>` +
+        `<div class="weapon-file">来自 ${esc(m.sourceName || m.sourceUnit || '供体')} · 节点 ${esc(m.nodeName)}${m.weaponFile ? ' · ' + esc(m.weaponFile) : ''}</div>` +
+        `<div class="meta-line">状态 <b>已安装并绑定主坦克</b> · 模型与音效/发射数据随挂载保留；返回「挂载」页可删除或调整 XYZ 与旋转。</div>`;
+      if (m.weaponType === 'missile' && (m.weaponShells || []).length) {
+        const sh = document.createElement('div'); sh.className = 'meta-line';
+        sh.innerHTML = '可选弹药：' + m.weaponShells.map(s => `<b>${esc(s.name || s.label || s.id || '导弹')}</b>`).join(' / ');
+        card.append(sh);
+      }
+      const btnRow = document.createElement('div'); btnRow.className = 'btn-row'; btnRow.style.marginTop = '7px';
+      const goBtn = document.createElement('button'); goBtn.className = 'btn ghost small'; goBtn.textContent = '到「挂载」页调整 / 删除';
+      goBtn.addEventListener('click', () => { S.activeTab = 'mount'; exitModes(true); renderTab(); });
+      btnRow.append(goBtn); card.append(btnRow);
+      sec.append(card);
+    });
+    page.prepend(sec);
+  }
   const note = document.createElement('div'); note.className = 'section-note';
-  note.textContent = '说明：武器 BLK 自带口径、弹道、开火音效（sound / sound_inside）、枪口特效（fxType）与射速。换武器 = 同时换炮管口径表现、音效绑定与射击节奏；模型上的炮管外形不会自动改变。';
+  note.textContent = S.mounts.length
+    ? '说明：上方「已安装的挂载武器」是从供体坦克提取并绑定到主坦克上的真实模型，会一直保留到你在「挂载」页删除；下方是主坦克原生武器槽（换 BLK 会改变口径、弹道、音效与射速）。'
+    : '说明：武器 BLK 自带口径、弹道、开火音效（sound / sound_inside）、枪口特效（fxType）与射速。换武器 = 同时换炮管口径表现、音效绑定与射击节奏；模型上的炮管外形不会自动改变。';
   page.append(note);
 }
 
@@ -958,7 +1066,8 @@ function buildExport(page, s, e) {
         edits: { ...e, baseName: s.name, eraPlacements: S.placements.map(p => ({ ...p, scale: p.scale || S.eraScale })),
           mountedWeapons: S.mounts.map(m => ({ id: m.id, sourceUnit: m.sourceUnit, sourceName: m.sourceName, nodeName: m.nodeName,
             label: m.label, weaponType: m.weaponType || '', weaponFile: m.weaponFile || '', weaponLabel: m.weaponLabel || '',
-            pos: [...m.pos], rot: [...m.rot], scale: m.scale || 1 })) } };
+            pos: [...m.pos], rot: [...m.rot], scale: m.scale || 1,
+            pair: !!m.pair, pairKind: m.pairKind || '', spacing: m.pair ? m.spacing : null })) } };
       const r = await apiPost('/api/mod/create', payload);
       S.exportResult = r;
       renderResult();
@@ -1204,8 +1313,13 @@ function collectDonorWeaponParts(root) {
     if (!groupMeshes.length) continue;
     groupMeshes.forEach(x => used.add(x));
     const names = groupMeshes.map(x => x.name || '');
+    const centers = groupMeshes.map(x => new THREE.Box3().setFromObject(x).getCenter(new THREE.Vector3()));
+    const zs = centers.map(c => c.z);
+    const isPair = zs.some(z => z < -0.25) && zs.some(z => z > 0.25) && (Math.max(...zs) - Math.min(...zs) > 0.8);
     parts.push({
-      id: 'p' + (parts.length + 1), nodeName: o.name || 'missile_rack', label: '导弹发射架', kind: 'missile',
+      id: 'p' + (parts.length + 1), nodeName: o.name || 'missile_rack',
+      label: isPair ? '导弹发射架（左右一对）' : '导弹发射架', kind: 'missile',
+      pair: isPair, pairKind: isPair ? 'missile' : '',
       meshes: groupMeshes, tris: groupMeshes.reduce((s, x) => s + triCountOfObject(x), 0),
       pivotWorld: pivotOfMeshes(groupMeshes), meshNames: names,
     });
@@ -1247,7 +1361,7 @@ function collectDonorWeaponParts(root) {
   }
 
   // 3) 主炮组件：炮管与炮闩/炮盾绑定为一个整体（一起提取、一起移动/旋转）
-  const barrelMs = [], mountMs = [];
+  const barrelMs = [], mountMs = [], barrelCenters = [];
   let barrelNode = null, mountNode = null;
   for (const o of candidates) {
     const nm = o.name || '';
@@ -1255,6 +1369,8 @@ function collectDonorWeaponParts(root) {
     const ms = ownPrimitiveMeshes(o).filter(x => !used.has(x));
     if (!ms.length) continue;
     addMeshes(barrelMs, ms);
+    const bc = pivotOfMeshes(ms);
+    if (bc) barrelCenters.push(bc);
     if (!barrelNode) barrelNode = o;
   }
   for (const o of candidates) {
@@ -1277,9 +1393,14 @@ function collectDonorWeaponParts(root) {
   if (allMainMs.length) {
     allMainMs.forEach(x => used.add(x));
     const hasBarrel = barrelMs.length > 0, hasMount = mountMs.length > 0;
-    const label = hasBarrel && hasMount ? '主炮组件（炮管 + 炮闩/炮盾）' : hasBarrel ? '主炮炮管' : '炮闩 / 炮盾组件';
+    const bzs = barrelCenters.map(c => c.z);
+    const twinBarrels = barrelCenters.length >= 2 && bzs.some(z => z < -0.04) && bzs.some(z => z > 0.04)
+      && (Math.max(...bzs) - Math.min(...bzs) > 0.08);
+    const label = twinBarrels ? '双联机炮（左右一对）'
+      : (hasBarrel && hasMount ? '主炮组件（炮管 + 炮闩/炮盾）' : hasBarrel ? '主炮炮管' : '炮闩 / 炮盾组件');
     parts.push({
       id: 'p' + (parts.length + 1), nodeName: mountNode?.name || barrelNode?.name || 'gun_barrel', label, kind: 'main_gun',
+      pair: twinBarrels, pairKind: twinBarrels ? 'twin_gun' : '',
       meshes: allMainMs, tris: allMainMs.reduce((s, x) => s + triCountOfObject(x), 0),
       pivotWorld: pivotOfMeshes(hasMount ? mountMs : allMainMs),
     });
@@ -1365,7 +1486,7 @@ async function loadDonor(unit) {
         p.weaponFile = w.file; p.weaponLabel = missileWeaponLabel(w);
         p.weaponBullets = Number(w.bullets) || (w.shells || []).length || 0;
         p.missileShells = w.shells || [];
-        p.label = `导弹发射架（${p.weaponLabel}）`;
+        p.label = p.pair ? `导弹发射架（左右一对，${p.weaponLabel}）` : `导弹发射架（${p.weaponLabel}）`;
       }
     }
     setDonorLabel();
@@ -1408,7 +1529,116 @@ function cloneMountMaterial(m) {
   if ('envMapIntensity' in c) c.envMapIntensity = 1.0;
   return c;
 }
+function splitGeometryByPlaneZ(geomWorld) {
+  const src = geomWorld;
+  const pos = src.attributes.position;
+  const index = src.index;
+  const vertAt = (t, v) => index ? index.getX(t * 3 + v) : t * 3 + v;
+  const triCount = Math.floor((index ? index.count : pos.count) / 3);
+  const leftTris = [], rightTris = [];
+  for (let t = 0; t < triCount; t++) {
+    const z = (pos.getZ(vertAt(t, 0)) + pos.getZ(vertAt(t, 1)) + pos.getZ(vertAt(t, 2))) / 3;
+    (z < 0 ? leftTris : rightTris).push(t);
+  }
+  if (!leftTris.length || !rightTris.length) return null;
+  const getComp = (attr, vi, k) => k === 0 ? attr.getX(vi) : k === 1 ? attr.getY(vi) : k === 2 ? attr.getZ(vi) : attr.getW(vi);
+  const build = (tris) => {
+    const g = new THREE.BufferGeometry();
+    for (const [name, attr] of Object.entries(src.attributes)) {
+      const isz = attr.itemSize;
+      const arr = new attr.array.constructor(tris.length * 3 * isz);
+      let o = 0;
+      for (const t of tris) {
+        for (let v = 0; v < 3; v++) {
+          const vi = vertAt(t, v);
+          for (let k = 0; k < isz; k++) arr[o++] = getComp(attr, vi, k);
+        }
+      }
+      g.setAttribute(name, new THREE.BufferAttribute(arr, isz, attr.normalized));
+    }
+    g.computeBoundingBox(); g.computeBoundingSphere();
+    return g;
+  };
+  return { left: build(leftTris), right: build(rightTris) };
+}
+function extractPairedPart(part) {
+  const leftEntries = [], rightEntries = [], centerEntries = [];
+  const isTwin = part.pairKind === 'twin_gun';
+  for (const src of part.meshes) {
+    src.updateWorldMatrix(true, false);
+    const M = src.matrixWorld.clone();
+    const geom = src.geometry.clone();
+    geom.applyMatrix4(M);
+    if (M.determinant() < 0) flipGeometryWinding(geom);
+    geom.computeBoundingBox();
+    const bb = geom.boundingBox;
+    const mat = Array.isArray(src.material) ? src.material.map(cloneMountMaterial) : cloneMountMaterial(src.material);
+    const name = (src.name || 'weapon') + '_mounted';
+    const push = (arr, g) => arr.push({ geom: g, mat, name });
+    if (isTwin) {
+      // 双联机炮：中央炮架/炮盾保持在中心，只把左右两根炮管拆成可调间距的两件
+      if (!/gun_barrel/i.test(src.name || '')) { push(centerEntries, geom); continue; }
+      const cz = bb.getCenter(new THREE.Vector3()).z;
+      push(cz < 0 ? leftEntries : rightEntries, geom);
+      continue;
+    }
+    if (bb.max.z <= 0.06) push(leftEntries, geom);
+    else if (bb.min.z >= -0.06) push(rightEntries, geom);
+    else {
+      const sp = splitGeometryByPlaneZ(geom);
+      if (sp) {
+        push(leftEntries, sp.left);
+        push(rightEntries, sp.right);
+      } else {
+        push(bb.getCenter(new THREE.Vector3()).z < 0 ? leftEntries : rightEntries, geom);
+      }
+    }
+  }
+  if (!leftEntries.length || !rightEntries.length) return null;
+  const boxOf = (entries) => {
+    const b = new THREE.Box3();
+    entries.forEach(e => { e.geom.computeBoundingBox(); b.union(e.geom.boundingBox); });
+    return b;
+  };
+  const lb = boxOf(leftEntries), rb = boxOf(rightEntries);
+  if (lb.isEmpty() || rb.isEmpty()) return null;
+  const lc = lb.getCenter(new THREE.Vector3()), rc = rb.getCenter(new THREE.Vector3());
+  const allBox = new THREE.Box3().copy(lb).union(rb);
+  if (centerEntries.length) allBox.union(boxOf(centerEntries));
+  const c = (part.pivotWorld && part.pivotWorld.isVector3) ? part.pivotWorld.clone() : allBox.getCenter(new THREE.Vector3());
+  const makeGroup = (entries, origin, side) => {
+    const grp = new THREE.Group();
+    grp.name = side ? 'mount_side_' + side : 'mount_center';
+    if (side) {
+      grp.userData.side = side;
+      grp.userData.basePos = origin.clone().sub(c);
+    }
+    for (const e of entries) {
+      e.geom.translate(-origin.x, -origin.y, -origin.z);
+      e.geom.computeBoundingBox(); e.geom.computeBoundingSphere();
+      const mesh = new THREE.Mesh(e.geom, e.mat);
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      mesh.name = e.name;
+      grp.add(mesh);
+    }
+    return grp;
+  };
+  const root = new THREE.Group();
+  if (centerEntries.length) root.add(makeGroup(centerEntries, c, null));
+  const left = makeGroup(leftEntries, lc, 'left');
+  const right = makeGroup(rightEntries, rc, 'right');
+  root.add(left, right);
+  root.updateMatrixWorld(true);
+  return {
+    obj: root, worldCenter: c,
+    pair: { initialSpacing: Math.max(0.05, Math.abs(rc.z - lc.z)), left, right },
+  };
+}
 function extractDonorPart(part) {
+  if (part && part.pair) {
+    const paired = extractPairedPart(part);
+    if (paired) return paired;
+  }
   const vis = new THREE.Group();
   for (const src of part.meshes) {
     src.updateWorldMatrix(true, false);
@@ -1521,15 +1751,20 @@ function updateMountHelper() {
 }
 function syncGizmoAttachment() {
   let target = null, obj = null, mode = 'translate';
-  const blocked = S.eraPlaceMode || S.shoot.mode || (S.mod && S.mod.entered);
-  if (!blocked && S.activeTab === 'mount' && S.selectedMountId) {
+  const blockedByMode = S.eraPlaceMode;
+  const inModules = !!(S.mod && S.mod.entered);
+  if (!blockedByMode && !inModules && S.activeTab === 'mount' && S.selectedMountId) {
     obj = findMountObject(S.selectedMountId);
     if (obj) { target = { kind: 'mount', id: S.selectedMountId }; mode = S.mountGizmoMode || 'translate'; }
   }
-  if (!blocked && S.activeTab === 'era' && S.eraRotateId) {
+  if (!blockedByMode && !inModules && S.activeTab === 'era' && S.eraRotateId) {
     const p = S.placements.find(x => x.id === S.eraRotateId && !x.consumed);
     const mesh = p ? findPlacementMesh(S.eraRotateId) : null;
     if (mesh) { obj = mesh; target = { kind: 'era', id: S.eraRotateId }; mode = 'rotate'; }
+  }
+  if (!blockedByMode && inModules && S.activeTab === 'modules' && getModSelectedIds().length) {
+    syncModMoveRoot();
+    if (modMoveRoot.visible) { obj = modMoveRoot; target = { kind: 'module' }; mode = 'translate'; }
   }
   if (!obj) {
     if (S.gizmoTarget || gizmo.object) { gizmo.detach(); S.gizmoTarget = null; }
@@ -1556,10 +1791,22 @@ function syncMountControlInputs(m) {
     setPair('pos-' + i, m.pos[i], 2, false);
     setPair('rot-' + i, m.rot[i], 1, true);
   }
+  if (m.pair) setPair('spacing', Number(m.spacing ?? m.initSpacing ?? 0), 2, false);
 }
 function applyMountTransform(m) {
   const obj = findMountObject(m.id);
   if (!obj) return;
+  if (m.pair) {
+    const cur = Number(m.spacing ?? m.initSpacing ?? 0);
+    const init = Number(m.initSpacing ?? cur);
+    const delta = (Number.isFinite(cur) && Number.isFinite(init)) ? (cur - init) / 2 : 0;
+    obj.children.forEach(ch => {
+      const base = ch.userData && ch.userData.basePos;
+      if (!base) return;
+      const sign = ch.userData.side === 'left' ? -1 : 1;
+      ch.position.set(base.x, base.y, base.z + sign * delta);
+    });
+  }
   obj.position.set(m.pos[0], m.pos[1], m.pos[2]);
   obj.rotation.set((m.rot[0] || 0) * MOUNT_DEG, (m.rot[1] || 0) * MOUNT_DEG, (m.rot[2] || 0) * MOUNT_DEG, 'XYZ');
   obj.scale.setScalar(m.scale || 1);
@@ -1614,6 +1861,9 @@ function addMountedWeapon(part, dropPoint = null) {
   const m = {
     id: S.nextMountId++, sourceUnit: S.donor.unit, sourceName: S.donor.name, nodeName: part.nodeName, label: part.label,
     pos, rot: [0, 0, 0], scale: 1, initPos: [...pos], initRot: [0, 0, 0],
+    pair: !!extracted.pair, pairKind: extracted.pair ? (part.pairKind || '') : '',
+    spacing: extracted.pair ? extracted.pair.initialSpacing : null,
+    initSpacing: extracted.pair ? extracted.pair.initialSpacing : null,
     weaponType: part.kind === 'missile' ? 'missile' : '',
     weaponFile: part.weaponFile || '', weaponLabel: part.weaponLabel || '',
     weaponBullets: part.weaponBullets || 0,
@@ -1691,7 +1941,7 @@ function buildMount(page, s, e) {
     secParts.append(n);
   } else {
     const hint = document.createElement('div'); hint.className = 'section-note';
-    hint.textContent = `从 ${d.name} 选中武器组件：点击“安装”或在视口里把它直接拖到主坦克表面；安装后用 3D 视口的红(X)/绿(Y)/蓝(Z) 三轴手柄鼠标拖动调整位置或旋转，也可继续用下方滑杆微调。`;
+    hint.textContent = `从 ${d.name} 选中武器组件：点击“安装”或在视口里把它直接拖到主坦克表面；安装后用 3D 视口的红(X)/绿(Y)/蓝(Z) 三轴手柄鼠标拖动调整位置或旋转，也可继续用下方滑杆微调。BMPT / BMPT-72 这类左右成对的导弹发射架与双联机炮会按左右两件拆分，并额外提供「左右间距」滑杆。`;
     const list = document.createElement('div'); list.className = 'part-list';
     list.innerHTML = d.parts.map(p => `<div class="part-item" draggable="true" data-part="${p.id}" title="拖到视口里的主坦克上，或点击安装"><div><div class="pn">${esc(p.label)}${p.kind === 'missile' ? ` <span class="chip">导弹 ×${esc(p.weaponBullets || (p.missileShells || []).length || '?')}</span>` : ''}</div><div class="ps">${esc(p.nodeName)} · ${Math.round(p.tris).toLocaleString()} 三角面${p.weaponFile ? ' · ' + esc(p.weaponFile) : ''}</div></div><button class="btn small primary" data-install="${p.id}">安装</button></div>`).join('');
     list.addEventListener('click', ev => {
@@ -1721,7 +1971,7 @@ function buildMount(page, s, e) {
   } else {
     const list = document.createElement('div'); list.className = 'mount-list';
     list.innerHTML = S.mounts.map(m => `<div class="mount-item ${m.id === S.selectedMountId ? 'active' : ''}" data-mount="${m.id}">
-      <div><div class="pn">${esc(m.label)}${m.weaponType === 'missile' ? ' <span class="chip">导弹</span>' : ''}</div><div class="ps">来自 ${esc(m.sourceName)} · ${esc(m.nodeName)}${m.weaponType === 'missile' && m.weaponFile ? ` · 可模拟发射 (${esc(m.weaponFile)})` : ''}</div></div>
+      <div><div class="pn">${esc(m.label)}${m.pair ? ` <span class="chip">左右成对 · 间距 ${Number(m.spacing ?? m.initSpacing ?? 0).toFixed(2)}m</span>` : ''}${m.weaponType === 'missile' ? ' <span class="chip">导弹</span>' : ''}</div><div class="ps">来自 ${esc(m.sourceName)} · ${esc(m.nodeName)}${m.weaponType === 'missile' && m.weaponFile ? ` · 发射器 ${esc(m.weaponFile)}` : ''}</div></div>
       <button class="rm" data-del="${m.id}" title="删除">×</button></div>`).join('');
     list.addEventListener('click', ev => {
       const del = ev.target.closest('[data-del]');
@@ -1775,16 +2025,25 @@ function buildMount(page, s, e) {
       ['X（俯仰）', 'Y（偏航）', 'Z（滚转）'].forEach((lab, i) => {
         ctl.append(mkXyzRow('旋转 ' + lab, selected.rot[i], -180, 180, 1, 'rot-' + i, v => { selected.rot[i] = v; applyMountTransform(selected); }));
       });
+      if (selected.pair) {
+        const spMax = Math.max(4, Math.ceil((Number(selected.initSpacing) || 1) * 2));
+        ctl.append(mkXyzRow('左右间距（米）', Number(selected.spacing ?? selected.initSpacing ?? 0), 0, spMax, 0.01, 'spacing', v => {
+          selected.spacing = Math.max(0, v);
+          applyMountTransform(selected);
+          const chip = document.querySelector(`.mount-item[data-mount="${selected.id}"] .pn .chip`);
+          if (chip) chip.textContent = `左右成对 · 间距 ${selected.spacing.toFixed(2)}m`;
+        }));
+      }
       const btnRow = document.createElement('div'); btnRow.className = 'btn-row'; btnRow.style.marginTop = '8px';
       const resetBtn = document.createElement('button'); resetBtn.className = 'btn ghost small'; resetBtn.textContent = '回到初始位姿';
-      resetBtn.addEventListener('click', () => { selected.pos = [...selected.initPos]; selected.rot = [...selected.initRot]; applyMountTransform(selected); renderTab(); });
+      resetBtn.addEventListener('click', () => { selected.pos = [...selected.initPos]; selected.rot = [...selected.initRot]; if (selected.pair) selected.spacing = selected.initSpacing; applyMountTransform(selected); renderTab(); });
       const zeroBtn = document.createElement('button'); zeroBtn.className = 'btn ghost small'; zeroBtn.textContent = '旋转归零';
       zeroBtn.addEventListener('click', () => { selected.rot = [0, 0, 0]; applyMountTransform(selected); renderTab(); });
       const delBtn = document.createElement('button'); delBtn.className = 'btn small danger'; delBtn.textContent = '删除此挂载';
       delBtn.addEventListener('click', () => deleteMount(selected.id));
       btnRow.append(resetBtn, zeroBtn, delBtn); ctl.append(btnRow);
       const tip = document.createElement('div'); tip.className = 'section-note';
-      tip.textContent = '在 3D 视口里直接按住红(X 前后)/绿(Y 上下)/蓝(Z 左右) 箭头拖动即可移动；切到「旋转」后按住三色圆环拖动即可旋转。坐标以主坦克中心底面为原点；下方滑杆用于精确微调，会与拖动实时同步。';
+      tip.textContent = '在 3D 视口里直接按住红(X 前后)/绿(Y 上下)/蓝(Z 左右) 箭头拖动即可移动；切到「旋转」后按住三色圆环拖动即可旋转。坐标以主坦克中心底面为原点；下方滑杆用于精确微调，会与拖动实时同步。成对的导弹发射架 / 双联机炮可用「左右间距」滑杆同步推开或收拢左右两件。';
       ctl.append(tip);
       secMounts.append(ctl);
     }
@@ -1812,12 +2071,6 @@ const ZONE_CN = {
   turret_front: '炮塔正面', turret_side: '炮塔侧面', turret_top: '炮塔顶部', turret_back: '炮塔后部',
   gun: '火炮 / 炮管', other: '其他部位',
 };
-const ZONE_OPTIONS = [
-  ['auto', '自动（按点击到的模型部位）'],
-  ['hull_front', '车体正面'], ['hull_side', '车体侧面'], ['hull_top', '车体顶部'], ['hull_back', '车体后部'],
-  ['turret_front', '炮塔正面'], ['turret_side', '炮塔侧面'], ['turret_top', '炮塔顶部'], ['turret_back', '炮塔后部'],
-  ['gun', '火炮 / 炮管'],
-];
 
 function eraCatalogTemplates() {
   const cat = S.eraCatalog;
@@ -2113,13 +2366,6 @@ function clearAllPlacements(rebuild = true) {
   clearEraGroup();
   if (rebuild && S.activeTab === 'era') renderTab();
 }
-function consumePlacement(id) {
-  const p = S.placements.find(x => x.id === id);
-  if (!p || p.consumed) return;
-  p.consumed = true;
-  removePlacementMesh(id);
-  if (S.activeTab === 'era') renderTab();
-}
 function nodeNameOf(obj) {
   let cur = obj;
   for (let i = 0; i < 12 && cur; i++) {
@@ -2225,11 +2471,11 @@ function updateGhost(ev) {
 }
 async function handlePlaceClick(ev) {
   if (!S.modelRoot) return;
-  try { await ensureEraTemplate(S.eraNewId); } catch (e) { showShotToast({ result: 'stop', verdict: '提示', summary: e.message || String(e) }); return; }
+  try { await ensureEraTemplate(S.eraNewId); } catch (e) { showToast(e.message || String(e)); return; }
   setRayFromEvent(ev);
   const hits = raycastModel();
-  if (!hits.length) { showShotToast({ result: 'stop', verdict: '提示', summary: '请点击坦克表面放置 ERA 砖' }); return; }
-  if (S.placements.length >= 300) { showShotToast({ result: 'stop', verdict: '提示', summary: '最多放置 300 块 ERA 砖' }); return; }
+  if (!hits.length) { showToast('请点击坦克表面放置 ERA 砖'); return; }
+  if (S.placements.length >= 300) { showToast('最多放置 300 块 ERA 砖'); return; }
   const pose = computePlacementPose(hits[0]);
   const tpl = eraTemplateInfo(S.eraNewId);
   const p = {
@@ -2307,7 +2553,7 @@ function buildEra(page, s, e) {
   const prof = eraProfileSummary(selTpl.class, '', selTpl.segment || '');
   sec.innerHTML = `<div class="section-title">爆炸反应装甲 ERA 装配 <span class="chip era">${S.placements.length} 块 · ${activeCount} 有效</span></div>`;
   const noteTop = document.createElement('div'); noteTop.className = 'section-note';
-  noteTop.textContent = '把游戏里的真实 ERA 砖贴到坦克表面：进入贴片模式后左键单击坦克表面放置；砖块保留原车 ERA 的实体形状与迷彩贴图，并参与「模拟射击」——命中时按本车 DamageParts 的真实 ERA 参数计算防护，起爆一次后消耗。贴好后在 3D 视口右键任意一块 ERA，可拖动红/绿/蓝三轴圆环自由旋转（再次右键或按 Esc 退出）。';
+  noteTop.textContent = '把游戏里的真实 ERA 砖贴到坦克表面：进入贴片模式后左键单击坦克表面放置；砖块保留原车 ERA 的实体形状与迷彩贴图，防护数值读取自本车 DamageParts 的真实 ERA 参数。贴好后在 3D 视口右键任意一块 ERA，可拖动红/绿/蓝三轴圆环自由旋转（再次右键或按 Esc 退出）。';
   sec.append(noteTop);
 
   const bar = document.createElement('div'); bar.className = 'era-toolbar';
@@ -2346,7 +2592,7 @@ function buildEra(page, s, e) {
   sel.value = S.eraNewId;
   sel.addEventListener('change', () => {
     S.eraNewId = sel.value; hideGhost();
-    ensureEraTemplate(S.eraNewId).catch(err => showShotToast({ result: 'stop', verdict: '提示', summary: err.message || String(err) }));
+    ensureEraTemplate(S.eraNewId).catch(err => showToast(err.message || String(err)));
     if (S.eraPlaceMode) updateAimHint();
     renderTab();
   });
@@ -2361,7 +2607,7 @@ function buildEra(page, s, e) {
   const srcTxt = prof.source === 'unit'
     ? (exactHit
       ? `该实物模块对应本车真实防护（<code>${esc(prof.path)}</code>）`
-      : `本车真实防护（<code>${esc(prof.path || 'DamageParts')}</code>${prof.segments > 1 ? `，共 ${prof.segments} 个分段，射击时按贴点方位选用` : ''}）`)
+      : `本车真实防护（<code>${esc(prof.path || 'DamageParts')}</code>${prof.segments > 1 ? `，共 ${prof.segments} 个分段` : ''}）`)
     : `本车未装备该型 ERA，回退为同型载具真实数据`;
   stat.innerHTML = `${srcTxt}：<b>动能 +${prof.kinetic} mm · 化学 +${prof.cumulative} mm · 耐久 ${prof.hp}</b><br>实物模型：<b>${esc(eraTemplateTitle(selTpl))}</b>（${esc(selTpl.source)} · 节点 <code>${esc(selTpl.node)}</code>，原尺寸 ${(selTpl.sizeCm || []).join(' × ')} cm，${Math.round((selTpl.bytes || 0) / 1024)} KB）`;
   sec.append(stat);
@@ -2398,7 +2644,7 @@ function buildEra(page, s, e) {
       const zoneTxt = ZONE_CN[p.zone] || friendlyBaseNode(p.baseNode);
       const variantTxt = p.variant || (tpl && tpl.variant) || '';
       const titleTxt = eraClassLabel(p.eraClass) + (variantTxt ? ' · ' + variantTxt : '');
-      item.innerHTML = `<div><b>#${p.id} · ${esc(titleTxt)}</b>${p.id === S.eraRotateId ? ' <span class="chip">旋转中 · 拖动三轴圆环</span>' : ''}<div class="meta">贴点：${esc(zoneTxt)} · 模型：${esc((tpl && tpl.source) || p.modelSource || '真实 ERA 砖')} · 防护 ${pp.source === 'unit' ? '本车' : '同型'} 动能 +${pp.kinetic} / 化学 +${pp.cumulative} mm${p.consumed ? ' · 已被模拟射击起爆消耗' : ''}</div></div>`;
+      item.innerHTML = `<div><b>#${p.id} · ${esc(titleTxt)}</b>${p.id === S.eraRotateId ? ' <span class="chip">旋转中 · 拖动三轴圆环</span>' : ''}<div class="meta">贴点：${esc(zoneTxt)} · 模型：${esc((tpl && tpl.source) || p.modelSource || '真实 ERA 砖')} · 防护 ${pp.source === 'unit' ? '本车' : '同型'} 动能 +${pp.kinetic} / 化学 +${pp.cumulative} mm</div></div>`;
       const rm = document.createElement('button'); rm.className = 'rm'; rm.textContent = '删除';
       rm.addEventListener('click', () => deletePlacement(p.id));
       item.append(rm); list.append(item);
@@ -2411,18 +2657,10 @@ function buildEra(page, s, e) {
   }
 
   const boundary = document.createElement('div'); boundary.className = 'section-note';
-  boundary.innerHTML = '<b>防护说明：</b>贴片防护读取自本车 <code>DamageParts</code> 的 ERA 段（本车没有该型时分段回退到同型载具真实数据）：破甲弹/反坦克导弹按化学防护等效叠加，穿甲弹按动能防护等效叠加，命中砖块起爆一次后消耗。<br><b>导出边界：</b>模组会写入 <code>era_placements.json</code>（型号、贴点方位、姿态、真实防护值）并用于工坊预览与模拟射击；当前离线版仍不向游戏 DM 注入新增实体砖块，游戏内新增装甲需后续 DM 注入接口。';
+  boundary.innerHTML = '<b>防护说明：</b>贴片防护读取自本车 <code>DamageParts</code> 的 ERA 段（本车没有该型时分段回退到同型载具真实数据），用于记录该 ERA 砖的动能 / 化学防护数值。<br><b>导出边界：</b>模组会写入 <code>era_placements.json</code>（型号、贴点方位、姿态、真实防护值）并用于工坊预览；当前离线版仍不向游戏 DM 注入新增实体砖块，游戏内新增装甲需后续 DM 注入接口。';
   sec.append(boundary);
 }
 
-/* ================= 模拟射击 ================= */
-function prettyShellName(sh) {
-  let n = String(sh.name || sh.id || '弹药').replace(/_/g, ' ');
-  n = n.replace(/\b3bm(\d+)\b/gi, '3BM$1').replace(/\b3bk(\d+)\b/gi, '3BK$1')
-       .replace(/\b3of(\d+)\b/gi, '3OF$1').replace(/\b9m(\d+)\b/gi, '9M$1')
-       .replace(/\bm51b1\b/gi, 'M51B1').replace(/\bm63\b/gi, 'M63').replace(/\bm74\b/gi, 'M74');
-  return n;
-}
 function missileWeaponLabel(w) {
   const file = String((w && w.file) || '').replace(/\.blk$/i, '').replace(/^\d+(?:_\d+)?mm_/i, '');
   const stop = /^(launcher|user|cannon|machinegun|rocket|mod|bmpt|bmp|t|90|72|80)$/i;
@@ -2431,45 +2669,13 @@ function missileWeaponLabel(w) {
   let s = String(raw).replace(/^\d+(?:_\d+)?mm_/i, '').replace(/_/g, ' ').replace(/\b9m(\d+)/gi, '9M$1').trim();
   return s || '导弹';
 }
-function requestShells() {
-  const unit = S.activeUnit;
-  S.shoot.loading = true; S.shoot.error = null;
-  apiGet('/api/shells?unit=' + encodeURIComponent(unit)).then(r => {
-    if (S.activeUnit !== unit) return;
-    if (!r.ok) throw new Error(r.error || '读取弹药失败');
-    S.shoot.shells = r.shells || [];
-    S.shoot.unit = unit;
-    S.shoot.weaponFile = r.weaponFile;
-    if (!S.shoot.shells.some(x => x.id === S.shoot.shellId)) {
-      S.shoot.shellId = S.shoot.shells.length ? S.shoot.shells[0].id : null;
-    }
-    S.shoot.loading = false;
-    if (S.activeTab === 'shoot') renderTab();
-  }).catch(err => {
-    if (S.activeUnit !== unit) return;
-    S.shoot.loading = false;
-    S.shoot.error = err.message || String(err);
-    if (S.activeTab === 'shoot') renderTab();
-  });
-}
-function setShootMode(on) {
-  if (on) {
-    exitModes(true);
-    S.shoot.mode = true;
-    controls.autoRotate = false; $('autoRotate').checked = false;
-  } else {
-    S.shoot.mode = false;
-  }
-  updateAimHint();
-  if (S.activeTab === 'shoot') renderTab();
-}
 function setEraPlaceMode(on) {
   if (on) {
     exitModes(true);
     S.eraPlaceMode = true;
     controls.autoRotate = false; $('autoRotate').checked = false;
     ensureEraTemplate(S.eraNewId).then(() => { if (S.eraPlaceMode) updateAimHint(); })
-      .catch(e => showShotToast({ result: 'stop', verdict: '提示', summary: e.message || String(e) }));
+      .catch(e => showToast(e.message || String(e)));
   } else {
     S.eraPlaceMode = false;
     hideGhost();
@@ -2478,28 +2684,34 @@ function setEraPlaceMode(on) {
   if (S.activeTab === 'era') renderTab();
 }
 function exitModes(silent = false) {
-  const had = S.eraPlaceMode || S.shoot.mode;
+  const had = S.eraPlaceMode;
   S.eraPlaceMode = false;
-  S.shoot.mode = false;
   hideGhost();
   updateAimHint();
   syncGizmoAttachment();
-  if (had && !silent && (S.activeTab === 'era' || S.activeTab === 'shoot')) renderTab();
+  if (had && !silent && S.activeTab === 'era') renderTab();
 }
 function updateAimHint() {
   document.body.classList.toggle('placing', S.eraPlaceMode);
-  document.body.classList.toggle('shooting', !!S.shoot.mode);
   const el = $('aimHint');
   if (S.eraPlaceMode) {
     const tpl = eraTemplateInfo(S.eraNewId);
     el.textContent = `贴片模式：左键点击坦克表面放置真实「${eraTemplateTitle(tpl) || 'ERA'}」模块，拖动旋转视角`;
     el.classList.remove('hidden');
-  } else if (S.shoot.mode) {
-    el.textContent = '瞄准模式：左键点击坦克表面开火，拖动旋转视角，右键平移';
-    el.classList.remove('hidden');
   } else if (S.activeTab === 'era' && S.eraRotateId) {
     el.textContent = 'ERA 旋转模式：拖动红(X) / 绿(Y) / 蓝(Z) 三轴圆环自由旋转，再次右键该砖块或按 Esc 退出';
     el.classList.remove('hidden');
+  } else if (S.activeTab === 'modules' && S.mod.entered) {
+    const n = getModSelectedIds().length;
+    if (S.mod.aHeld) {
+      el.textContent = '框选模式：按住 A 并按住鼠标左键拖拽，框选多个组件；松开 A 后可拖 XYZ 三轴箭头整体移动';
+      el.classList.remove('hidden');
+    } else if (n) {
+      el.textContent = `已选 ${n} 个组件：拖动红(X) / 绿(Y) / 蓝(Z) 箭头一起移动；按住 A 拖拽可继续加选，点下方 × 可移除`;
+      el.classList.remove('hidden');
+    } else {
+      el.classList.add('hidden');
+    }
   } else if (S.activeTab === 'mount' && S.selectedMountId) {
     el.textContent = S.mountGizmoMode === 'rotate'
       ? '挂载旋转：拖动红(X) / 绿(Y) / 蓝(Z) 圆环旋转，右侧滑杆实时同步'
@@ -2509,350 +2721,20 @@ function updateAimHint() {
     el.classList.add('hidden');
   }
 }
-function showShotToast(res) {
-  const el = $('shotToast');
-  el.className = 'shot-toast ' + (res.result || 'stop');
-  el.textContent = res.verdict ? `${res.verdict} · ${res.summary || ''}` : (res.summary || '');
+function showToast(msg) {
+  const el = $('uiToast');
+  if (!el) return;
+  const text = (typeof msg === 'string') ? msg : (msg && (msg.verdict ? `${msg.verdict} · ${msg.summary || ''}` : (msg.summary || '')));
+  el.className = 'ui-toast';
+  el.textContent = text || '';
   el.classList.remove('hidden'); el.style.opacity = '1';
-  clearTimeout(showShotToast._timer);
-  showShotToast._timer = setTimeout(() => {
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => {
     el.style.opacity = '0';
     setTimeout(() => el.classList.add('hidden'), 360);
   }, 2600);
 }
-function hideShotToast() { $('shotToast').classList.add('hidden'); }
-
-function buildShootResult(r) {
-  const box = document.createElement('div');
-  box.className = 'shot-result ' + r.result;
-  const pen = r.penetration.atAngleMm || 0;
-  const arm = r.armor.totalMm || 0;
-  const mx = Math.max(pen, arm, 1);
-  const notes = [...(r.notes || [])];
-  notes.push('近似模拟：弹道与穿深基于游戏 BLK 参数 + De Marre / Lanz-Odermatt / 破甲战斗部数据，不等同于官方逐层弹道与碎弹随机。');
-  box.innerHTML = `
-    <div class="shot-verdict">${esc(r.verdict)}</div>
-    <div class="shot-summary">${esc(r.summary)}</div>
-    <div class="shot-grid">
-      ${r.platformLabel ? `<div class="wide"><span class="k">发射平台</span><span class="v">${esc(r.platformLabel)}${r.platformIsMissile ? ' · 导弹模拟发射' : ''}</span></div>` : ''}
-      <div><span class="k">弹药</span><span class="v">${esc(prettyShellName(r.shell))} · ${esc(r.shell.typeLabel)}</span></div>
-      <div><span class="k">距离 / 着速</span><span class="v">${r.distanceM} m${r.speedImpactMps ? ` / ${r.speedImpactMps} m/s` : ''}</span></div>
-      <div><span class="k">入射角</span><span class="v">${r.angleDeg}°（跳弹极限 ${r.ricochetThreshold}°）</span></div>
-      <div><span class="k">命中部位</span><span class="v">${esc(r.zone.label)} · ${esc(r.armor.class || '—')}</span></div>
-      <div><span class="k">穿深（0° / 当前角）</span><span class="v">${r.penetration.at0Mm} / ${r.penetration.atAngleMm} mm</span></div>
-      <div><span class="k">等效装甲（基础 + ERA）</span><span class="v">${r.armor.baseMm}${r.armor.eraBonusMm ? ` + ${r.armor.eraBonusMm}` : ''} = ${r.armor.totalMm} mm</span></div>
-      ${r.era && r.era.meta ? `<div><span class="k">ERA 型号 / 真实防护</span><span class="v">${esc(r.era.meta.label + (r.era.meta.variant ? ' · ' + r.era.meta.variant : ''))} · 动能 +${r.era.meta.kinetic ?? '—'} / 化学 +${r.era.meta.cumulative ?? '—'} mm</span></div>` : ''}
-    </div>
-    <div class="shot-bar" title="绿色：当前入射角穿深"><div class="pen" style="width:${(pen / mx * 100).toFixed(1)}%"></div></div>
-    <div class="shot-bar" title="橙色：等效装甲"><div class="arm" style="width:${(arm / mx * 100).toFixed(1)}%"></div></div>
-    <div class="shot-notes">
-      <b>公式：</b>${esc(r.penetration.formulaLabel)}${r.shell.formulaEstimate ? ' · ' + esc(r.shell.formulaEstimate) : ''}<br>
-      ${r.era && r.era.triggered ? `<b>ERA：</b>${esc(r.era.meta.label + (r.era.meta.variant ? ' · ' + r.era.meta.variant : ''))}（${r.era.meta.source === 'placed' ? `实物贴片 #${r.era.meta.placementId}` : '原车 ERA'}${r.era.meta.profileSource === 'unit' ? ' · 本车 DamageParts' : ''}）触发，本次按${r.shell.formula === 'cumulative' ? '化学' : '动能'}叠加 +${r.era.bonusMm} mm${r.era.intercepted ? ' · 成功拦截' : ''}${r.era.consumed ? '，该砖块已起爆消耗' : ''}<br>` : ''}
-      ${notes.map(n => '· ' + esc(n)).join('<br>')}
-    </div>`;
-  return box;
-}
-
-function shootPlatforms() {
-  const list = [{
-    id: 'main', label: '主炮 · ' + (S.shoot.weaponFile || '主炮 BLK'), shells: S.shoot.shells || [],
-    weaponFile: null, isMissile: false, mountId: null,
-  }];
-  for (const m of S.mounts) {
-    if (m.weaponType !== 'missile' || !m.weaponShells || !m.weaponShells.length) continue;
-    list.push({
-      id: 'mount:' + m.id, label: `${m.label}${m.weaponLabel ? ' · ' + m.weaponLabel : ''}（来自 ${m.sourceName}）`,
-      shells: m.weaponShells, weaponFile: m.weaponFile || '', isMissile: true, mountId: m.id,
-      bullets: m.weaponBullets || m.weaponShells.length,
-    });
-  }
-  return list;
-}
-function currentShootPlatform() {
-  const ps = shootPlatforms();
-  return ps.find(p => p.id === S.shoot.platformId) || ps[0];
-}
-function buildShoot(page, s) {
-  // 弹药读取失败 / 加载中
-  if (!S.shoot.shells || S.shoot.unit !== s.unit) {
-    if (S.shoot.error) {
-      const sec = document.createElement('div'); sec.className = 'section';
-      sec.innerHTML = `<div class="section-title">模拟射击</div><div class="section-note" style="color:#ff9b9b">读取弹药失败：${esc(S.shoot.error)}</div>`;
-      const btn = document.createElement('button'); btn.className = 'btn'; btn.textContent = '重试';
-      btn.addEventListener('click', () => { S.shoot.error = null; requestShells(); renderTab(); });
-      sec.append(btn); page.append(sec);
-    } else {
-      const sec = document.createElement('div'); sec.className = 'section';
-      sec.innerHTML = '<div class="section-title">模拟射击</div><div class="section-note">正在从主炮 BLK 解析弹药与穿甲参数…</div>';
-      page.append(sec);
-      if (!S.shoot.loading) requestShells();
-    }
-    return;
-  }
-  const platforms = shootPlatforms();
-  if (!platforms.some(p => p.id === S.shoot.platformId)) S.shoot.platformId = 'main';
-  let plat = currentShootPlatform();
-  if (!plat || !plat.shells.length) {
-    const sec = document.createElement('div'); sec.className = 'section';
-    sec.innerHTML = '<div class="section-title">模拟射击</div><div class="section-note">这台载具的主炮没有解析到可用弹药。</div>';
-    page.append(sec); return;
-  }
-  const shells = plat.shells;
-  if (!shells.some(x => x.id === S.shoot.shellId)) S.shoot.shellId = shells[0].id;
-  const cur = shells.find(x => x.id === S.shoot.shellId) || shells[0];
-
-  // ---- 发射平台（主炮 / 已挂载导弹发射架） ----
-  if (platforms.length > 1) {
-    const secPlat = document.createElement('div'); secPlat.className = 'section';
-    secPlat.innerHTML = '<div class="section-title">发射平台 <span class="chip">挂载武器</span></div>';
-    const pRow = document.createElement('div'); pRow.className = 'field field-wide';
-    const pLab = document.createElement('label'); pLab.textContent = '选择开火平台';
-    const pSel = document.createElement('select'); pSel.id = 'shootPlatform';
-    pSel.innerHTML = platforms.map(p => `<option value="${esc(p.id)}">${esc(p.label)}${p.isMissile ? ` · 备弹 ${p.bullets}` : ''}</option>`).join('');
-    pSel.value = plat.id;
-    pSel.addEventListener('change', () => {
-      S.shoot.platformId = pSel.value;
-      const np = currentShootPlatform();
-      if (np && !(np.shells || []).some(x => x.id === S.shoot.shellId)) S.shoot.shellId = np.shells && np.shells.length ? np.shells[0].id : null;
-      renderTab();
-    });
-    pRow.append(pLab, pSel); secPlat.append(pRow);
-    const pNote = document.createElement('div'); pNote.className = 'section-note';
-    pNote.textContent = plat.isMissile
-      ? '已选外车挂载的导弹发射架：进入瞄准模式点击坦克表面即可模拟发射反坦克导弹，读取供体载具对应发射器 BLK 的导弹战斗部数据；导弹对贴片 ERA 同样会触发拦截计算。'
-      : '当前使用主炮开火；如已在「外车武器挂载」安装带导弹的发射架（如 BMPT 的导弹架），可在这里切换成导弹平台。';
-    secPlat.append(pNote);
-    page.append(secPlat);
-  }
-
-  // ---- 弹药 & 参数 ----
-  const sec1 = document.createElement('div'); sec1.className = 'section';
-  sec1.innerHTML = `<div class="section-title">选择弹药 <span class="chip">${esc(plat.weaponFile || S.shoot.weaponFile || '主炮 BLK')}</span></div>`;
-  const row = document.createElement('div'); row.className = 'field field-wide';
-  const lab = document.createElement('label'); lab.textContent = plat.isMissile ? '导弹（读取自挂载发射架武器 BLK 的弹药块）' : '弹药（读取自主炮 BLK 的弹药块）';
-  const sel = document.createElement('select');
-  sel.innerHTML = shells.map(sh => `<option value="${esc(sh.id)}">${esc(prettyShellName(sh))} · ${esc(sh.typeLabel)} · 10m≈${sh.pen10Mm ?? 0} mm</option>`).join('');
-  sel.value = S.shoot.shellId;
-  sel.addEventListener('change', () => { S.shoot.shellId = sel.value; renderTab(); });
-  row.append(lab, sel); sec1.append(row);
-
-  const detail = document.createElement('div'); detail.className = 'meta-line';
-  detail.innerHTML = `弹药类型：<b>${esc(cur.typeLabel)}</b> · 公式：<b>${esc(cur.formula === 'cumulative' ? 'cumulativeDamage.armorPower' : cur.formula === 'lanz' ? 'Lanz-Odermatt' : cur.formula === 'lanz_est' ? 'Lanz-Odermatt（杆长估算）' : 'De Marre')}</b><br>` +
-    `${cur.massKg != null ? `质量 <b>${cur.massKg} kg</b> · ` : ''}${cur.speedMps != null ? `初速 <b>${cur.speedMps} m/s</b> · ` : ''}${cur.caliberMm ? `口径 <b>${cur.caliberMm} mm</b>` : ''}${cur.explosiveKg ? ` · 装药 <b>${cur.explosiveKg} kg</b>` : ''}<br>` +
-    `10 m 预估穿深 <b>${cur.pen10Mm ?? 0} mm</b>${cur.formulaEstimate ? `<br><span style="color:#8b98a9">${esc(cur.formulaEstimate)}</span>` : ''}`;
-  sec1.append(detail);
-
-  // 距离
-  const distRow = document.createElement('div'); distRow.className = 'field';
-  const distLab = document.createElement('label'); distLab.textContent = '射击距离 (m)';
-  const distInp = document.createElement('input'); distInp.type = 'number'; distInp.min = '0'; distInp.step = '50'; distInp.value = S.shoot.distance;
-  distInp.addEventListener('input', () => { S.shoot.distance = Math.max(0, Number(distInp.value) || 0); });
-  distRow.append(distLab, distInp); sec1.append(distRow);
-  const pills = document.createElement('div'); pills.className = 'pill-row';
-  (plat.isMissile ? [300, 500, 1000, 2000, 3000, 4000] : [100, 300, 500, 1000, 2000]).forEach(d => {
-    const pill = document.createElement('button'); pill.className = 'pill' + (Number(S.shoot.distance) === d ? ' active' : ''); pill.textContent = d + ' m';
-    pill.addEventListener('click', () => { S.shoot.distance = d; distInp.value = d; pills.querySelectorAll('.pill').forEach(x => x.classList.remove('active')); pill.classList.add('active'); });
-    pills.append(pill);
-  });
-  sec1.append(pills);
-
-  // 命中部位策略
-  const zoneRow = document.createElement('div'); zoneRow.className = 'field field-wide';
-  const zoneLab = document.createElement('label'); zoneLab.textContent = '命中部位判定';
-  const zoneSel = document.createElement('select');
-  zoneSel.innerHTML = ZONE_OPTIONS.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('');
-  zoneSel.value = S.shoot.zone;
-  zoneSel.addEventListener('change', () => { S.shoot.zone = zoneSel.value; });
-  zoneRow.append(zoneLab, zoneSel); sec1.append(zoneRow);
-  const note1 = document.createElement('div'); note1.className = 'section-note';
-  note1.textContent = '自动模式按点击到的模型节点归类（车体/炮塔/ERA 等）；也可以手动指定部位覆盖判定。入射角始终按点击表面的法线实时计算。';
-  sec1.append(note1);
-  page.append(sec1);
-
-  // ---- 瞄准开火 ----
-  const sec2 = document.createElement('div'); sec2.className = 'section';
-  sec2.innerHTML = '<div class="section-title">瞄准与开火</div>';
-  const aimRow = document.createElement('div'); aimRow.className = 'btn-row';
-  const aimBtn = document.createElement('button');
-  aimBtn.className = 'btn ' + (S.shoot.mode ? 'active-mode' : 'primary');
-  aimBtn.textContent = S.shoot.busy ? '正在计算…' : (S.shoot.mode ? '● 瞄准中（点击退出）' : '进入瞄准模式');
-  aimBtn.disabled = !!S.shoot.busy;
-  aimBtn.addEventListener('click', () => setShootMode(!S.shoot.mode));
-  aimRow.append(aimBtn); sec2.append(aimRow);
-  const note2 = document.createElement('div'); note2.className = 'section-note';
-  note2.textContent = S.shoot.mode
-    ? '瞄准模式已开启：在 3D 视口中左键点击坦克表面开火；拖动可旋转视角。命中原车 ERA 或你贴的真实 ERA 砖时会按本车 DamageParts 真实参数触发防护（贴片砖块命中后起爆消耗）。'
-    : '点击「进入瞄准模式」，然后在 3D 视口点击坦克任意位置开火；会自动计算入射角、等效装甲、ERA 触发与穿深结果。';
-  sec2.append(note2);
-  page.append(sec2);
-
-  // ---- 结果 ----
-  const sec3 = document.createElement('div'); sec3.className = 'section';
-  sec3.innerHTML = '<div class="section-title">射击结果</div>';
-  if (S.shoot.result && S.shoot.result.ok) {
-    sec3.append(buildShootResult(S.shoot.result));
-  } else {
-    const ph = document.createElement('div'); ph.className = 'section-note';
-    ph.textContent = '还没有开火记录。选好弹药和距离后进入瞄准模式，点击坦克表面即可看到结果。';
-    sec3.append(ph);
-  }
-  page.append(sec3);
-}
-
-/* ---------- 射击特效 ---------- */
-function clearFx() {
-  for (const it of fxItems) {
-    fxGroup.remove(it.obj);
-    if (it.obj.geometry) it.obj.geometry.dispose();
-    if (it.obj.material) it.obj.material.dispose();
-  }
-  fxItems.length = 0;
-}
-function updateFx(t) {
-  for (let i = fxItems.length - 1; i >= 0; i--) {
-    const it = fxItems[i];
-    const age = (t - it.born) / it.ttl;
-    if (age < 0) { it.obj.visible = false; continue; }
-    it.obj.visible = true;
-    if (age >= 1) {
-      fxGroup.remove(it.obj);
-      if (it.obj.geometry) it.obj.geometry.dispose();
-      if (it.obj.material) it.obj.material.dispose();
-      fxItems.splice(i, 1);
-      continue;
-    }
-    if (it.kind === 'ring' || it.kind === 'flash') {
-      const s = it.baseScale + age * (it.kind === 'ring' ? 1.8 : 1.5);
-      it.obj.scale.setScalar(s);
-      it.obj.material.opacity = 0.95 * (1 - age);
-    } else if (it.kind === 'line') {
-      it.obj.material.opacity = 0.95 * (1 - age * age);
-    } else if (it.kind === 'missile') {
-      const a = Math.min(1, Math.max(0, age));
-      it.obj.position.lerpVectors(it.from, it.to, a * a * (3 - 2 * a));
-      it.obj.material.opacity = 1 - age * 0.35;
-      it.obj.scale.setScalar(1 + a * 0.5);
-    }
-  }
-}
-function showShotFx(point, normal, res) {
-  const color = res.result === 'penetrate' ? 0x6df0a8 : res.result === 'stop' ? 0xffb347 : 0x7fb3ff;
-  const n = normal.clone().normalize();
-  const now = performance.now();
-  const isMissile = !!(res.shell && res.shell.kind === 'atgm');
-  // 弹道轨迹线（从视线方向延伸到命中点）
-  const dir = raycaster.ray.direction.clone();
-  const start = point.clone().addScaledVector(dir, isMissile ? -9 : -2.2);
-  const lineGeo = new THREE.BufferGeometry().setFromPoints([start, point]);
-  const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: isMissile ? 0xffa64d : 0xffe2a8, transparent: true, opacity: 0.95, depthWrite: false }));
-  fxGroup.add(line); fxItems.push({ obj: line, born: now, ttl: isMissile ? 620 : 420, kind: 'line' });
-  // 导弹：发光弹体沿轨迹飞向命中点
-  if (isMissile) {
-    const missile = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10),
-      new THREE.MeshBasicMaterial({ color: 0xffd36b, transparent: true, opacity: 1, depthWrite: false }));
-    missile.position.copy(start);
-    fxGroup.add(missile); fxItems.push({ obj: missile, born: now, ttl: 400, kind: 'missile', from: start.clone(), to: point.clone() });
-  }
-  const fxBorn = isMissile ? now + 360 : now;
-  // 命中光环
-  const q = orientationForNormal(n, 0);
-  const ring = new THREE.Mesh(new THREE.RingGeometry(0.12, 0.21, 36),
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false }));
-  ring.position.copy(point).addScaledVector(n, 0.02); ring.quaternion.copy(q);
-  fxGroup.add(ring); fxItems.push({ obj: ring, born: fxBorn, ttl: 780, kind: 'ring', baseScale: 0.7 });
-  // 爆点闪光
-  const flash = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10),
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false }));
-  flash.position.copy(point).addScaledVector(n, 0.025);
-  fxGroup.add(flash); fxItems.push({ obj: flash, born: fxBorn, ttl: 280, kind: 'flash', baseScale: 0.7 });
-  if (isMissile) {
-    const smoke = new THREE.Mesh(new THREE.SphereGeometry(0.22, 14, 12),
-      new THREE.MeshBasicMaterial({ color: 0xff8c42, transparent: true, opacity: 0.75, depthWrite: false }));
-    smoke.position.copy(point).addScaledVector(n, 0.04);
-    fxGroup.add(smoke); fxItems.push({ obj: smoke, born: fxBorn, ttl: 720, kind: 'ring', baseScale: 0.8 });
-  }
-  // ERA 触发：更大一圈橙红色爆炸环
-  if (res.era && res.era.triggered) {
-    const er = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.34, 36),
-      new THREE.MeshBasicMaterial({ color: 0xff7a3d, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false }));
-    er.position.copy(point).addScaledVector(n, 0.03); er.quaternion.copy(q);
-    fxGroup.add(er); fxItems.push({ obj: er, born: fxBorn, ttl: 980, kind: 'ring', baseScale: 0.7 });
-  }
-}
-
-async function handleShootClick(ev) {
-  if (S.shoot.busy || !S.modelRoot) return;
-  if (!S.shoot.shellId) return;
-  const plat = currentShootPlatform();
-  if (!plat || !plat.shells || !plat.shells.length) return;
-  const shellId = plat.shells.some(x => x.id === S.shoot.shellId) ? S.shoot.shellId : plat.shells[0].id;
-  setRayFromEvent(ev);
-  const phHits = raycastPlacements();
-  const modelHits = raycastModel();
-  let hitPoint, hitNormal, payload = {
-    unit: S.activeUnit, shellId,
-    distance: Number(S.shoot.distance) || 0,
-    zone: S.shoot.zone || 'auto',
-  };
-  if (plat.weaponFile) payload.weaponFile = plat.weaponFile;
-  if (phHits.length) {
-    const owner = findPlacementOwner(phHits[0].object);
-    const pid = owner ? owner.userData.placementId : null;
-    const p = S.placements.find(x => x.id === pid && !x.consumed);
-    if (p) {
-      payload.eraSource = 'placed';
-      payload.eraClass = p.eraClass;
-      payload.eraTemplate = p.templateId || '';
-      payload.eraVariant = p.variant || '';
-      payload.eraSegment = p.segment || '';
-      payload.placementId = p.id;
-      payload.eraZone = p.zone || '';
-      if (modelHits.length) {
-        payload.nodeName = nodeNameOf(modelHits[0].object);
-        hitNormal = surfaceNormalAt(modelHits[0]);
-        hitPoint = modelHits[0].point.clone();
-      } else {
-        payload.nodeName = p.baseNode || 'body_front_dm';
-        hitNormal = surfaceNormalAt(phHits[0]);
-        hitPoint = phHits[0].point.clone();
-      }
-    }
-  }
-  if (!hitPoint) {
-    if (!modelHits.length) {
-      showShotToast({ result: 'stop', verdict: '提示', summary: '请点击坦克表面开火' });
-      return;
-    }
-    payload.nodeName = nodeNameOf(modelHits[0].object);
-    hitPoint = modelHits[0].point.clone();
-    hitNormal = surfaceNormalAt(modelHits[0]);
-  }
-  payload.angleDeg = Number(angleFromNormal(hitNormal).toFixed(2));
-  S.shoot.busy = true;
-  if (S.activeTab === 'shoot') renderTab();
-  let res;
-  try {
-    res = await apiPost('/api/shoot', payload);
-  } catch (e) {
-    res = { ok: false, error: String(e) };
-  }
-  S.shoot.busy = false;
-  if (!res || !res.ok) {
-    S.shoot.result = res || { ok: false, error: '射击请求失败' };
-    showShotToast({ result: 'stop', verdict: '出错', summary: (res && res.error) || '射击请求失败' });
-    if (S.activeTab === 'shoot') renderTab();
-    return;
-  }
-  S.shoot.result = res;
-  res.platformLabel = plat.label;
-  res.platformIsMissile = !!plat.isMissile;
-  if (res.era && res.era.consumed && payload.eraSource === 'placed' && payload.placementId != null) {
-    consumePlacement(payload.placementId);
-  }
-  showShotFx(hitPoint, hitNormal, res);
-  showShotToast(res);
-  if (S.activeTab === 'shoot') renderTab();
-}
+function hideToast() { const el = $('uiToast'); if (el) el.classList.add('hidden'); }
 
 /* ================= 模块化组件视图（学习 WTModTool / 游戏 DamageParts 与 _xray） ================= */
 const MOD_CATS = {
@@ -2884,17 +2766,21 @@ const MOD_CN_RULES = [
   [/^fuel_tank/, '油箱'], [/^drive_turret/, '炮塔驱动'], [/^turret_hydraulics/, '炮塔液压'],
   [/^body_front/, '车体首下'], [/^superstructure_front/, '车体首上'], [/^superstructure_side/, '车体上段侧面'], [/^superstructure_back/, '车体上段后面'], [/^superstructure_top/, '车体上段顶部'],
   [/^body_side/, '车体侧面'], [/^body_back/, '车体后面'], [/^body_top/, '车体顶部'], [/^body_bottom/, '车体底部'], [/^body_shield/, '车体侧裙板'],
-  [/^body_/, '车体装甲板'], [/^@?root|^hull|^upper_hull|^lower_hull|^case_/, '车体主结构'], [/^bone_/, '车身结构'],
+  [/^body_/, '车体装甲板'], [/^@?root|^hull|^upper_hull|^lower_hull|^case_/, '车体主结构'],
+  [/^bone_turret/, '炮塔主结构'], [/^bone_gun/, '炮盾 / 炮闩组件'],
+  [/^bone_mg_aa|^mg_aa/, '高射机枪'], [/^bone_mg.*(twin|coax)|coax/, '并列机枪'], [/^bone_mg/, '车载机枪'],
+  [/^bone_commander_ir_spotlight/, '车长红外探照灯'], [/^bone_commander_sight/, '车长观瞄镜'], [/^bone_commander/, '车长设备'],
+  [/^t_[a-z0-9]+(_mod)?(_\d+)?$/, '炮塔外壳'], [/^bone_/, '车身结构'],
   [/^turret_0*1_front/, '炮塔正面 I'], [/^turret_0*2_front/, '炮塔正面 II'], [/^turret_0*1_back/, '炮塔后面 I'], [/^turret_0*2_back/, '炮塔后面 II'],
   [/^turret_0*2_side/, '炮塔侧面 II'], [/^turret_side/, '炮塔侧面'], [/^turret_back/, '炮塔后面'], [/^turret_top|^turret_03_top/, '炮塔顶部'], [/^turret_bottom/, '炮塔底部'],
-  [/^turret_commander/, '车长指挥塔'], [/^turret_/, '炮塔装甲板'], [/^bone_turret/, '炮塔'],
+  [/^turret_commander/, '车长指挥塔'], [/^turret_/, '炮塔装甲板'],
   [/^gun_mask/, '炮盾（脸）'], [/^gun_barrel_armor/, '炮管护套'], [/^gun_trunnion/, '炮耳轴'],
-  [/^gun_barrel_net/, '主炮炮管（伪装网）'], [/^gun_barrel/, '主炮炮管'], [/^bone_gun/, '炮盾 / 炮闩组件'], [/^gun_/, '火炮部件'],
-  [/^bone_mg_aa|^mg_aa/, '高射机枪'], [/^bone_mg.*(twin|coax)|coax/, '并列机枪'], [/^bone_mg/, '车载机枪'], [/^mg_|machinegun/, '机枪'],
+  [/^gun_barrel_net/, '主炮炮管（伪装网）'], [/^gun_barrel/, '主炮炮管'], [/^gun_/, '火炮部件'],
+  [/^mg_|machinegun/, '机枪'],
   [/^track_l/, '左履带'], [/^track_r/, '右履带'], [/^track/, '履带'],
   [/^wheel_l_drive/, '左主动轮'], [/^wheel_r_drive/, '右主动轮'], [/^wheel_l_back/, '左诱导轮'], [/^wheel_r_back/, '右诱导轮'],
   [/^wheel_l/, '左负重轮'], [/^wheel_r/, '右负重轮'], [/^wheel/, '负重轮'], [/^suspension|^spring/, '悬挂'],
-  [/^hatch/, '舱盖'], [/^optic/, '观瞄设备'], [/^bone_commander_ir_spotlight/, '车长红外探照灯'], [/^bone_commander_sight/, '车长观瞄镜'], [/^bone_commander/, '车长设备'],
+  [/^hatch/, '舱盖'], [/^optic/, '观瞄设备'],
   [/^antenna/, '天线'], [/^roll_/, '附挂件 / 软管'], [/^emtr_/, '发射器 / 杂项'], [/^decor/, '装饰件'], [/^ex_decor/, '外部装饰件'],
 ];
 function modHex(n) { return '#' + Number(n || 0).toString(16).padStart(6, '0'); }
@@ -2943,7 +2829,10 @@ function modUnionBox(meshes) {
   for (const m of meshes) {
     if (!m || !m.geometry) continue;
     m.updateWorldMatrix(true, false);
-    const b = new THREE.Box3().setFromObject(m);
+    if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+    const gb = m.geometry.boundingBox;
+    if (!gb || gb.isEmpty()) continue;
+    const b = gb.clone().applyMatrix4(m.matrixWorld);
     if (!b.isEmpty()) { box.union(b); any = true; }
   }
   return any ? box : new THREE.Box3();
@@ -3008,8 +2897,10 @@ function modSyncParts() {
 function modRemoveHelper() {
   if (S.mod.helper) {
     scene.remove(S.mod.helper);
-    if (S.mod.helper.geometry) S.mod.helper.geometry.dispose();
-    if (S.mod.helper.material) S.mod.helper.material.dispose();
+    S.mod.helper.traverse(o => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m && m.dispose && m.dispose());
+    });
     S.mod.helper = null;
   }
 }
@@ -3017,15 +2908,81 @@ function modPartBox(part) {
   if (!part) return new THREE.Box3();
   return modUnionBox(part.meshes);
 }
+function getModSelectedIds() {
+  const ids = Array.isArray(S.mod.selectedIds) ? S.mod.selectedIds : [];
+  return ids.filter(id => !!findModPart(id));
+}
+function modMeshUnderTurret(mesh) {
+  let p = mesh;
+  while (p) {
+    const n = String(p.name || '').toLowerCase();
+    if (n === 'bone_turret' || /^bone_turret(_|$)/.test(n)) return true;
+    p = p.parent;
+  }
+  // 兼容 _xray 扁平模型 / 没有 bone_turret 祖先的模型：按部件名判断
+  const nm = stripModSuffix(String(mesh.name || '')).toLowerCase();
+  return /(^|_)turret(_|$)/.test(nm)
+    || /^(gun_barrel|gun_mask|bone_gun|cannon|breech)/.test(nm)
+    || /^(ammo_turret|ex_era_turret|ex_armor_turret|composite_armor_turret)/.test(nm)
+    || /^(gunner|loader|commander|machine_gunner|optic_gun)/.test(nm);
+}
+function modPartGroup(part) {
+  if (!part || !part.meshes || !part.meshes.length) return 'hull';
+  let turret = 0;
+  for (const m of part.meshes) if (modMeshUnderTurret(m)) turret++;
+  return turret > 0 ? 'turret' : 'hull';
+}
+function modGroupPartIds(group) {
+  const out = [];
+  for (const p of (S.mod.parts || [])) {
+    if (!modIsPartVisible(p)) continue;
+    if (modPartGroup(p) === group) out.push(p.id);
+  }
+  return out;
+}
+function modPartIsGroupAnchor(part) {
+  if (!part) return false;
+  if (part.source === 'xray') return false;
+  const nm = stripModSuffix(part.name || '').toLowerCase();
+  const grp = modPartGroup(part);
+  if (grp === 'turret') {
+    if (/^bone_turret(_\d+)?$/.test(nm)) return true;
+    // T 系列主炮塔外壳（如 t_80u / t_80u_mod）
+    if (/^t_[a-z0-9]+(_mod)?(_\d+)?$/.test(nm) && part.cat !== 'addon' && part.cat !== 'era') return true;
+    return part.cat === 'turret' && !/^(gun_|mg_|machinegun|bone_mg)/.test(nm);
+  }
+  if (/^@?root(_\d+)?$/.test(nm)) return true;
+  if (/^(hull|bone_body|body|superstructure)(_\d+)?$/.test(nm)) return true;
+  return part.cat === 'hull' && !/^bone_/.test(nm);
+}
+function modExpandGroupIds(ids) {
+  const out = [];
+  const add = (id) => { if (id && !out.includes(id)) out.push(id); };
+  for (const id of (ids || [])) {
+    add(id);
+    const p = findModPart(id);
+    if (p && modPartIsGroupAnchor(p)) {
+      for (const gid of modGroupPartIds(modPartGroup(p))) add(gid);
+    }
+  }
+  return out;
+}
 function modUpdateSelectionHelper() {
   modRemoveHelper();
-  const p = findModPart(S.mod.selectedId);
-  if (!p) return;
-  const box = modPartBox(p);
-  if (box.isEmpty()) return;
-  const helper = new THREE.Box3Helper(box, 0xffa53a);
-  helper.material.depthTest = false; helper.material.transparent = true; helper.material.opacity = 0.95; helper.renderOrder = 999;
-  scene.add(helper); S.mod.helper = helper;
+  const ids = getModSelectedIds();
+  if (!ids.length) { syncModMoveRoot(); return; }
+  const grp = new THREE.Group(); grp.name = 'mod_selection_helpers';
+  for (const id of ids) {
+    const p = findModPart(id);
+    if (!p || !modIsPartVisible(p)) continue;
+    const box = modPartBox(p);
+    if (box.isEmpty()) continue;
+    const helper = new THREE.Box3Helper(box, 0xffa53a);
+    helper.material.depthTest = false; helper.material.transparent = true; helper.material.opacity = 0.95; helper.renderOrder = 999;
+    grp.add(helper);
+  }
+  if (grp.children.length) { scene.add(grp); S.mod.helper = grp; }
+  syncModMoveRoot();
 }
 function applyModMaterials() {
   const op = Math.max(0.05, Math.min(1, Number(S.mod.opacity) || 1));
@@ -3049,7 +3006,7 @@ function applyModMaterials() {
       mm.opacity = Math.min(baseOp, op);
       mm.depthWrite = orig.depthWrite === false ? false : (!transparent || op > 0.78);
       if ('wireframe' in mm) mm.wireframe = wire;
-      if (S.mod.selectedId === p.id) { mm.emissive.setHex(0xff8c1a); mm.emissiveIntensity = 0.62; }
+      if (S.mod.selectedIds && S.mod.selectedIds.includes(p.id)) { mm.emissive.setHex(0xff8c1a); mm.emissiveIntensity = 0.62; }
       else if (orig.emissive) { mm.emissive.copy(orig.emissive); mm.emissiveIntensity = orig.emissiveIntensity ?? 1; }
       else { mm.emissive.setHex(0x000000); mm.emissiveIntensity = 1; }
     }
@@ -3059,7 +3016,7 @@ function applyModMaterials() {
     for (const m of p.meshes) {
       const mm = m.userData._modMat;
       if (!mm) continue;
-      if (S.mod.selectedId === p.id) { mm.emissive.setHex(0xffb347); mm.emissiveIntensity = 1.0; }
+      if (S.mod.selectedIds && S.mod.selectedIds.includes(p.id)) { mm.emissive.setHex(0xffb347); mm.emissiveIntensity = 1.0; }
       else { mm.emissive.copy(col).multiplyScalar(0.28); mm.emissiveIntensity = 1; }
       if ('wireframe' in mm) mm.wireframe = wire;
     }
@@ -3086,11 +3043,12 @@ function frameModuleView() {
 function enterModuleView() {
   if (S.mod.entered) return !!S.modelRoot;
   if (!S.modelRoot) { S.mod.error = '主模型还在加载，请稍候…'; return false; }
-  if (S.eraPlaceMode || S.shoot.mode) exitModes(true);
+  if (S.eraPlaceMode) exitModes(true);
   S.mod.error = null;
   S.mod.entered = true;
   document.body.classList.add('modules-mode');
-  mountGroup.visible = false; eraGroup.visible = false; fxGroup.visible = false; labelGroup.visible = false;
+  // 挂载在坦克上的供体武器属于主坦克绑定模型，进入组件页也保留显示
+  mountGroup.visible = true; eraGroup.visible = false; labelGroup.visible = false;
   if (S.donor.root) S.donor.root.visible = false;
   S.mod.savedCamera = { pos: camera.position.clone(), target: controls.target.clone() };
   buildAppearanceModuleParts();
@@ -3110,7 +3068,18 @@ function enterModuleView() {
 function exitModuleView() {
   if (!S.mod.entered) return;
   S.mod.entered = false;
-  document.body.classList.remove('modules-mode');
+  controls.enabled = true;
+  document.body.classList.remove('modules-mode', 'mod-a-held');
+  S.mod.aHeld = false;
+  S.mod.boxDrag = null;
+  if (S.gizmoTarget && S.gizmoTarget.kind === 'module') {
+    try { gizmo.detach(); } catch (_) {}
+    gizmoHelper.visible = false;
+    S.gizmoTarget = null;
+  }
+  modMoveRoot.visible = false; S.mod.moveLastPos = null;
+  S.mod.selectedIds = []; S.mod.selectedId = null;
+  hideModSelectBox(); renderModSelectionBar();
   if (S.modelRoot) {
     S.modelRoot.traverse(o => {
       if (!o.isMesh) return;
@@ -3130,7 +3099,7 @@ function exitModuleView() {
     }
   }
   modRemoveHelper();
-  mountGroup.visible = true; eraGroup.visible = true; fxGroup.visible = true; labelGroup.visible = true;
+  mountGroup.visible = true; eraGroup.visible = true; labelGroup.visible = true;
   if (S.donor.root) S.donor.root.visible = true;
   if (S.mod.savedCamera) {
     camera.position.copy(S.mod.savedCamera.pos); controls.target.copy(S.mod.savedCamera.target); S.mod.savedCamera = null; controls.update();
@@ -3149,12 +3118,16 @@ function resetModuleState() {
     });
   }
   modRemoveHelper();
-  document.body.classList.remove('modules-mode');
+  modMoveRoot.visible = false;
+  controls.enabled = true;
+  hideModSelectBox(); renderModSelectionBar();
+  document.body.classList.remove('modules-mode', 'mod-a-held');
   Object.assign(S.mod, {
     entered: false, colored: true, opacity: 1, xrayOn: false, xrayLoading: false, xrayError: null,
     xrayRoot: null, xrayUnit: null, xrayModel: '', xrayToken: (S.mod.xrayToken || 0) + 1,
     hiddenCats: { stray: true }, search: '', parts: [], appParts: [], xrayParts: [], meshPart: new Map(),
-    selectedId: null, helper: null, infoMap: null, infoList: null, infoUnit: null,
+    selectedId: null, selectedIds: [], aHeld: false, boxDrag: null, moveLastPos: null, helper: null,
+    infoMap: null, infoList: null, infoUnit: null,
     infoLoading: false, infoError: null, infoToken: (S.mod.infoToken || 0) + 1,
     savedCamera: null, error: null,
   });
@@ -3287,9 +3260,10 @@ function renderModInfo() {
   const box = $('modInfo'); if (!box) return;
   const p = findModPart(S.mod.selectedId);
   if (!p) {
-    box.innerHTML = `<div class="mi-hint">点击 3D 中的部件，或在下方列表选择组件；双击 3D 部件 / 点击列表项可聚焦。<br>勾选「X 光内部模块」可叠加游戏 _xray 里的发动机、弹药架、乘员、复合装甲层。</div>`;
+    box.innerHTML = `<div class="mi-hint">点击 3D 中的部件，或在下方列表选择组件；<b>按住 A + 鼠标左键拖拽</b>可框选多个组件（可多次框选加选），拖红/绿/蓝三轴箭头一起移动。<br>双击 3D 部件 / 点击列表项可聚焦。勾选「X 光内部模块」可叠加游戏 _xray 里的发动机、弹药架、乘员、复合装甲层。</div>`;
     return;
   }
+  const selIds = getModSelectedIds();
   const pinfo = lookupPartInfo(p.name);
   const catLabel = MOD_CATS[p.cat] ? MOD_CATS[p.cat].label : p.cat;
   const rows = [];
@@ -3309,6 +3283,7 @@ function renderModInfo() {
   }
   let html = `<div class="mi-title"><span class="dot" style="width:9px;height:9px;border-radius:50%;display:inline-block;background:${modCatColorCss(p)}"></span>${esc(p.cn)}</div>
     <div class="mi-node">${esc(p.name)}</div>
+    ${selIds.length > 1 ? `<div class="mi-hint" style="margin-top:4px;color:#ffc46b">已同时选中 ${selIds.length} 个组件：拖动红(X)/绿(Y)/蓝(Z) 箭头可整体移动，继续按住 A 框选可加选。</div>` : ''}
     <div class="mi-grid">${rows.map(([k, v]) => `<div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>`).join('')}</div>`;
   if (S.mod.infoLoading) html += `<div class="mi-hint" style="margin-top:5px">正在读取游戏 DamageParts 部件表…</div>`;
   else if (S.mod.infoError) html += `<div class="mi-hint" style="margin-top:5px">部件表读取失败：${esc(S.mod.infoError)}</div>`;
@@ -3337,7 +3312,8 @@ function renderModList() {
       let extra = '';
       if (pi && pi.fields && pi.fields.armorThickness != null && pi.fields.armorThickness !== '') extra = ` · ${modFmtMm(pi.fields.armorThickness)}`;
       const off = p.visible === false;
-      html += `<div class="mod-item ${p.id === S.mod.selectedId ? 'selected' : ''} ${off ? 'part-off' : ''}" data-id="${esc(p.id)}">
+      const sel = Array.isArray(S.mod.selectedIds) && S.mod.selectedIds.includes(p.id);
+      html += `<div class="mod-item ${sel ? 'selected' : ''} ${off ? 'part-off' : ''}" data-id="${esc(p.id)}">
         <input type="checkbox" data-vis="1" data-id="${esc(p.id)}" ${off ? '' : 'checked'} title="显示 / 隐藏此组件"/>
         <span class="dot" style="background:${modCatColorCss(p)}"></span>
         <div class="m-main"><div class="m-name">${esc(p.cn)}</div><div class="m-sub">${p.source === 'xray' ? `内部·${esc(p.subLabel)} · ` : ''}${esc(p.name)}${extra}</div></div>
@@ -3347,14 +3323,171 @@ function renderModList() {
   }
   el.innerHTML = html;
 }
-function selectModPart(id, focus) {
-  const p = findModPart(id); if (!p) return;
-  S.mod.selectedId = id;
+function updateModListSelection() {
+  const ids = new Set(getModSelectedIds());
+  document.querySelectorAll('#modList .mod-item').forEach(el => el.classList.toggle('selected', ids.has(el.dataset.id)));
+}
+function setModSelection(ids, opts = {}) {
+  const add = !!opts.add;
+  const next = add ? getModSelectedIds().slice() : [];
+  for (const id of (ids || [])) {
+    if (findModPart(id) && !next.includes(id)) next.push(id);
+  }
+  S.mod.selectedIds = next;
+  S.mod.selectedId = next.length ? next[next.length - 1] : null;
   applyModMaterials();
   modUpdateSelectionHelper();
   renderModInfo();
-  document.querySelectorAll('#modList .mod-item').forEach(el => el.classList.toggle('selected', el.dataset.id === id));
+  renderModSelectionBar();
+  updateModListSelection();
+  syncGizmoAttachment();
+}
+function selectModPart(id, focus, opts = {}) {
+  const p = findModPart(id); if (!p) return;
+  let ids = [id];
+  if (!opts.add && !opts.single && modPartIsGroupAnchor(p)) {
+    const grp = modPartGroup(p);
+    const groupIds = modGroupPartIds(grp);
+    if (groupIds.length > ids.length) {
+      ids = groupIds;
+      showToast(grp === 'turret'
+        ? `已选中炮塔及上方 ${ids.length} 个组件`
+        : `已选中车体及周边 ${ids.length} 个组件（不含炮塔）`);
+    }
+  }
+  setModSelection(ids, { add: !!opts.add });
   if (focus) focusModPart(p);
+}
+function renderModSelectionBar() {
+  const el = $('modSelectionBar'); if (!el) return;
+  const active = S.activeTab === 'modules' && S.mod.entered;
+  const ids = active ? getModSelectedIds() : [];
+  if (!ids.length) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+  const chips = ids.map(id => {
+    const p = findModPart(id); if (!p) return '';
+    return `<span class="mod-sel-chip" title="${esc(p.name || '')}"><span>${esc(p.cn || p.name || id)}</span><button data-remove-sel="${esc(id)}" title="从选择中移除">×</button></span>`;
+  }).join('');
+  el.innerHTML = `<span class="ms-title">已选 ${ids.length} 个组件</span>${chips}<span class="ms-tip">按住 A 拖拽可继续加选</span><button class="ms-clear" data-clear-sel="1">清空选择</button>`;
+  el.classList.remove('hidden');
+}
+function modSelectionWorldBox() {
+  const box = new THREE.Box3();
+  for (const id of getModSelectedIds()) {
+    const p = findModPart(id); if (!p) continue;
+    const b = modPartBox(p);
+    if (!b.isEmpty()) box.union(b);
+  }
+  return box;
+}
+function syncModMoveRoot() {
+  if (S.gizmoDragging && S.gizmoTarget && S.gizmoTarget.kind === 'module' && modMoveRoot.visible) return;
+  if (!S.mod || !S.mod.entered) {
+    if (modMoveRoot) modMoveRoot.visible = false;
+    if (S.mod) S.mod.moveLastPos = null;
+    return;
+  }
+  const ids = getModSelectedIds();
+  if (!ids.length) {
+    modMoveRoot.visible = false; S.mod.moveLastPos = null;
+    return;
+  }
+  const box = modSelectionWorldBox();
+  if (box.isEmpty()) {
+    modMoveRoot.visible = false; S.mod.moveLastPos = null;
+    return;
+  }
+  const c = box.getCenter(new THREE.Vector3());
+  modMoveRoot.position.copy(c);
+  modMoveRoot.updateMatrixWorld(true);
+  modMoveRoot.visible = true;
+  S.mod.moveLastPos = c.clone();
+}
+function applyModuleMoveDelta(delta) {
+  const ids = getModSelectedIds(); if (!ids.length) return;
+  const all = [], set = new Set();
+  for (const id of ids) {
+    const p = findModPart(id); if (!p) continue;
+    for (const m of (p.meshes || [])) if (m && !set.has(m)) { set.add(m); all.push(m); }
+  }
+  const v0 = new THREE.Vector3(), target = new THREE.Vector3();
+  for (const m of all) {
+    // 若父级网格也在选中集合里，父级移动会带着子级一起走，避免重复叠加位移
+    let ancestorSelected = false, par = m.parent;
+    while (par) { if (set.has(par)) { ancestorSelected = true; break; } par = par.parent; }
+    if (ancestorSelected || !m.parent) continue;
+    m.parent.updateWorldMatrix(true, false);
+    m.getWorldPosition(v0);
+    target.copy(v0).add(delta);
+    m.parent.worldToLocal(target);
+    m.position.copy(target);
+    m.updateMatrixWorld(true);
+  }
+  if (S.modelRoot) S.modelRoot.updateMatrixWorld(true);
+  if (S.mod.xrayRoot) S.mod.xrayRoot.updateMatrixWorld(true);
+}
+function modPartCenterInRect(part, minX, maxX, minY, maxY, canvasRect) {
+  if (!part || !part.meshes || !part.meshes.length) return false;
+  camera.updateMatrixWorld();
+  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+  const v = new THREE.Vector3();
+  for (const m of part.meshes) {
+    if (!m || !m.geometry) continue;
+    if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+    const gb = m.geometry.boundingBox;
+    if (!gb || gb.isEmpty()) continue;
+    m.updateWorldMatrix(true, false);
+    gb.getCenter(v).applyMatrix4(m.matrixWorld);
+    const vz = v.clone().applyMatrix4(camera.matrixWorldInverse).z;
+    if (vz > -camera.near) continue;
+    v.project(camera);
+    const px = canvasRect.left + (v.x * 0.5 + 0.5) * canvasRect.width;
+    const py = canvasRect.top + (-v.y * 0.5 + 0.5) * canvasRect.height;
+    if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+    if (px >= minX && px <= maxX && py >= minY && py <= maxY) return true;
+  }
+  return false;
+}
+function updateModSelectBoxVisual() {
+  const el = $('modSelectBox'), d = S.mod.boxDrag;
+  if (!el) return;
+  if (!d) { el.classList.add('hidden'); return; }
+  const dx = Math.abs(d.x1 - d.x0), dy = Math.abs(d.y1 - d.y0);
+  el.style.left = (Math.min(d.x0, d.x1) - d.rect.left) + 'px';
+  el.style.top = (Math.min(d.y0, d.y1) - d.rect.top) + 'px';
+  el.style.width = dx + 'px'; el.style.height = dy + 'px';
+  el.classList.remove('hidden');
+}
+function hideModSelectBox() {
+  const el = $('modSelectBox'); if (el) el.classList.add('hidden');
+  if (S.mod) S.mod.boxDrag = null;
+}
+function finishModBoxSelect() {
+  const d = S.mod.boxDrag;
+  if (!d) { controls.enabled = true; return; }
+  S.mod.boxDrag = null;
+  hideModSelectBox();
+  controls.enabled = true;
+  const minX = Math.min(d.x0, d.x1), maxX = Math.max(d.x0, d.x1);
+  const minY = Math.min(d.y0, d.y1), maxY = Math.max(d.y0, d.y1);
+  if (Math.hypot(d.x1 - d.x0, d.y1 - d.y0) < 5) {
+    const p = modRaycastPart({ clientX: d.x1, clientY: d.y1 });
+    if (p) {
+      const cur = getModSelectedIds();
+      if (cur.includes(p.id)) setModSelection(cur.filter(id => id !== p.id));
+      else setModSelection([p.id], { add: true });
+    }
+    return;
+  }
+  const hitIds = [];
+  for (const p of (S.mod.parts || [])) {
+    if (!modIsPartVisible(p)) continue;
+    if (modPartCenterInRect(p, minX, maxX, minY, maxY, d.rect)) hitIds.push(p.id);
+  }
+  if (hitIds.length) {
+    const expanded = modExpandGroupIds(hitIds);
+    setModSelection(expanded, { add: true });
+  }
+  else showToast('这一框没有覆盖到可见组件，请拖大一点再试');
 }
 function focusModPart(part) {
   if (!part) return;
@@ -3386,11 +3519,7 @@ function modRaycastPart(e) {
 function handleModuleClick(e) {
   const p = modRaycastPart(e);
   if (p) selectModPart(p.id, false);
-  else {
-    S.mod.selectedId = null;
-    applyModMaterials(); modRemoveHelper(); renderModInfo();
-    document.querySelectorAll('#modList .mod-item.selected').forEach(el => el.classList.remove('selected'));
-  }
+  else setModSelection([]);
 }
 function handleModuleDblClick(e) {
   const p = modRaycastPart(e) || findModPart(S.mod.selectedId);
@@ -3419,7 +3548,7 @@ function buildModules(page, s, e) {
   else if (S.mod.xrayError) xrayExtra = `<div class="mod-xray-msg">X 光模型加载失败：${esc(S.mod.xrayError)}（可取消勾选后重试）</div>`;
   else if (S.mod.xrayRoot) xrayExtra = `<div class="mod-xray-msg" style="color:#7fe0d0">已加载内部模块 ${xrCount} 个（${esc(S.mod.xrayModel || '_xray')}）：发动机 / 弹药架 / 乘员 / 复合装甲等按类别分色。</div>`;
   page.innerHTML = `
-    <div class="mod-view-tip"><b>模块化视图</b>：按游戏节点名把坦克拆成独立组件。${appCount} 个外观组件${xrCount ? ` + ${xrCount} 个内部模块` : ''}。<br>点击 3D 部件或列表选中；双击 / 点列表项聚焦；勾选列表左侧方框可单独隐藏某件。</div>
+    <div class="mod-view-tip"><b>模块化视图</b>：按游戏节点名把坦克拆成独立组件。${appCount} 个外观组件${xrCount ? ` + ${xrCount} 个内部模块` : ''}。<br>点击 3D 部件或列表选中；<b>按住 A + 左键拖拽框选多个组件</b>（可再次框选加选），拖 XYZ 三轴箭头一起移动；双击聚焦；勾选列表左侧方框可单独隐藏某件。</div>
     <div class="mod-toolbar">
       <label class="switch"><input type="checkbox" id="modColored" ${S.mod.colored ? 'checked' : ''}/> 分色显示</label>
       <label class="switch"><input type="checkbox" id="modXray" ${S.mod.xrayOn ? 'checked' : ''} ${S.mod.xrayLoading ? 'disabled' : ''}/> X 光内部模块</label>
@@ -3485,8 +3614,9 @@ function buildModules(page, s, e) {
       return;
     }
     const row = ev.target.closest('.mod-item');
-    if (row) selectModPart(row.dataset.id, true);
+    if (row) selectModPart(row.dataset.id, true, { add: ev.shiftKey || ev.ctrlKey || ev.metaKey });
   });
+  renderModSelectionBar();
 }
 
 /* ---------- 视口点击分发 ---------- */
@@ -3496,7 +3626,6 @@ canvas.addEventListener('pointerup', (e) => {
   if (!d || d.b !== 0 || e.button !== 0) return;
   if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return;
   if (S.eraPlaceMode) handlePlaceClick(e);
-  else if (S.shoot.mode) handleShootClick(e);
   else if (S.activeTab === 'modules' && S.mod.entered) handleModuleClick(e);
 });
 canvas.addEventListener('dblclick', (e) => {
@@ -3509,7 +3638,7 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerleave', () => hideGhost());
 // ERA 贴好之后：右键砖块进入三轴自由旋转（再次右键或 Esc 退出）
 canvas.addEventListener('contextmenu', (ev) => {
-  if (S.activeTab !== 'era' || S.shoot.mode || (S.mod && S.mod.entered)) return;
+  if (S.activeTab !== 'era' || (S.mod && S.mod.entered)) return;
   if (!S.placements.some(p => !p.consumed)) return;
   setRayFromEvent(ev);
   const hits = raycastPlacements().filter(h => {
@@ -3528,6 +3657,78 @@ canvas.addEventListener('contextmenu', (ev) => {
   if (S.eraPlaceMode) { S.eraPlaceMode = false; hideGhost(); }
   S.eraRotateId = S.eraRotateId === p.id ? null : p.id;
   renderTab();
+});
+/* ---------- 组件页：按住 A + 左键拖拽框选多个组件 ---------- */
+function isTypingEl(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+window.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.target !== canvas) return;
+  if (!(S.activeTab === 'modules' && S.mod.entered && S.mod.aHeld)) return;
+  e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+  const rect = canvas.getBoundingClientRect();
+  S.mod.boxDrag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, rect, pointerId: e.pointerId };
+  controls.enabled = false;
+  updateModSelectBoxVisual();
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+}, true);
+window.addEventListener('pointermove', (e) => {
+  const d = S.mod.boxDrag; if (!d) return;
+  e.preventDefault(); e.stopPropagation();
+  d.x1 = e.clientX; d.y1 = e.clientY;
+  updateModSelectBoxVisual();
+}, true);
+window.addEventListener('pointerup', (e) => {
+  if (!S.mod.boxDrag) return;
+  e.preventDefault(); e.stopPropagation();
+  try { if (canvas.hasPointerCapture && canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+  finishModBoxSelect();
+}, true);
+window.addEventListener('pointercancel', () => {
+  if (!S.mod.boxDrag) return;
+  hideModSelectBox(); controls.enabled = true;
+}, true);
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'KeyA' || e.ctrlKey || e.metaKey || e.altKey || isTypingEl(e.target)) return;
+  if (S.activeTab === 'modules' && S.mod.entered) {
+    if (!S.mod.aHeld) {
+      S.mod.aHeld = true;
+      document.body.classList.add('mod-a-held');
+      updateAimHint();
+    }
+  }
+});
+window.addEventListener('keyup', (e) => {
+  if (e.code !== 'KeyA') return;
+  if (S.mod.aHeld) {
+    S.mod.aHeld = false;
+    document.body.classList.remove('mod-a-held');
+    updateAimHint();
+  }
+  if (S.mod.boxDrag) {
+    hideModSelectBox();
+    controls.enabled = true;
+  }
+});
+window.addEventListener('blur', () => {
+  if (S.mod && S.mod.aHeld) {
+    S.mod.aHeld = false;
+    document.body.classList.remove('mod-a-held');
+    updateAimHint();
+  }
+  if (S.mod && S.mod.boxDrag) { hideModSelectBox(); controls.enabled = true; }
+});
+const modSelBarEl = $('modSelectionBar');
+if (modSelBarEl) modSelBarEl.addEventListener('click', (ev) => {
+  const rm = ev.target.closest('[data-remove-sel]');
+  if (rm) {
+    const rid = rm.dataset.removeSel;
+    setModSelection(getModSelectedIds().filter(id => id !== rid));
+    return;
+  }
+  if (ev.target.closest('[data-clear-sel]')) setModSelection([]);
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.key !== 'Escape') return;
@@ -3550,7 +3751,7 @@ canvas.addEventListener('drop', (ev) => {
   const hits = raycastModel();
   const anchor = hits.length ? hits[0].point.clone() : null;
   addMountedWeapon(part, anchor);
-  if (anchor) showShotToast({ result: 'stop', verdict: '已安装', summary: `「${part.label}」已拖放到主坦克表面，可继续用三轴手柄调整` });
+  if (anchor) showToast(`「${part.label}」已拖放到主坦克表面，可继续用三轴手柄调整`);
 });
 
 /* ---------- 切换载具/重置时清理交互状态 ---------- */
@@ -3558,11 +3759,6 @@ function resetVehicleInteractions() {
   if (S.mod && S.mod.entered) exitModuleView();
   resetModuleState();
   S.eraPlaceMode = false;
-  S.shoot.mode = false;
-  S.shoot.unit = null; S.shoot.shells = null; S.shoot.loading = false;
-  S.shoot.shellId = null; S.shoot.distance = 300; S.shoot.zone = 'auto';
-  S.shoot.busy = false; S.shoot.result = null; S.shoot.error = null;
-  S.shoot.platformId = 'main'; S.shoot.weaponFile = null;
   S.eraRotateId = null;
   S.mountGizmoMode = 'translate';
   S.placements = []; S.nextPlacementId = 1;
@@ -3571,7 +3767,7 @@ function resetVehicleInteractions() {
   removeDonor(true);
   disposeLabelSprite(S.mainLabel); S.mainLabel = null;
   S.mainBox = null;
-  clearEraGroup(); hideGhost(); clearFx(); hideShotToast();
+  clearEraGroup(); hideGhost(); hideToast();
   updateAimHint();
   syncGizmoAttachment();
 }

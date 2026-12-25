@@ -46,9 +46,12 @@
       <canvas id="viewer"></canvas>
 
       <div id="topbar">
-        <div class="vehicle-title">
-          <div id="vName">从左侧选择一台载具</div>
-          <div id="vMeta" class="vehicle-meta"></div>
+        <div class="top-left">
+          <button id="sidebarToggle" class="btn ghost small sidebar-toggle" title="展开/收起左侧载具列表" aria-expanded="true">⟨ 收起列表</button>
+          <div class="vehicle-title">
+            <div id="vName">从左侧选择一台载具</div>
+            <div id="vMeta" class="vehicle-meta"></div>
+          </div>
         </div>
         <div class="actions">
           <label class="switch"><input type="checkbox" id="autoRotate" checked /> 自动旋转</label>
@@ -61,11 +64,11 @@
         <div class="welcome-card">
           <div class="welcome-badge">PBR 预览 + 编辑层</div>
           <h1>选国家 → 选军种 → 选载具</h1>
-          <p>在左侧按国家、军种筛选，载具列表直接按权重（BR）从低到高排序，点选后从离线版 GRP 导出带材质贴图的模型。<br/>右侧可改武器、装甲、音效、自由贴 ERA 砖、加入另一辆供体坦克并把它的武器挂到主坦克上，也能切换模块化组件视图（外观分色 + 游戏 _xray 内部模块），或模拟射击。</p>
+          <p>在左侧按国家、军种筛选，载具列表直接按权重（BR）从低到高排序，点选后从离线版 GRP 导出带材质贴图的模型。<br/>右侧可改武器、装甲、音效、自由贴 ERA 砖、加入另一辆供体坦克并把它的武器挂到主坦克上，也能切换模块化组件视图（外观分色 + 游戏 _xray 内部模块）。</p>
           <div class="welcome-steps">
             <div><b>1</b> 左侧：苏联 → 陆军 → 选择 T-72B3</div>
             <div><b>2</b> 中间：旋转 / 缩放查看带贴图的坦克</div>
-            <div><b>3</b> 右侧：组件视图 / 挂载武器 / ERA 贴片 → 模拟射击 → 导出模组</div>
+            <div><b>3</b> 右侧：组件视图 / 挂载武器 / ERA 贴片 → 导出模组</div>
           </div>
         </div>
       </div>
@@ -77,10 +80,14 @@
       </div>
 
       <div id="aimHint" class="aim-hint hidden"></div>
-      <div id="shotToast" class="shot-toast hidden"></div>
+      <div id="uiToast" class="ui-toast hidden"></div>
+      <div id="modSelectBox" class="mod-select-box hidden"></div>
+      <div id="modSelectionBar" class="mod-selection-bar hidden"></div>
       <div id="modelStats" class="stats hidden"></div>
       <div id="logs" class="logs"></div>
     </main>
+
+    <div id="editorResizer" title="左右拖动调整编辑面板宽度（双击恢复默认）" aria-label="调整编辑面板宽度"></div>
 
     <aside id="editorPanel">
       <div class="editor-head">
@@ -100,7 +107,6 @@
           <button data-tab="mount">挂载</button>
           <button data-tab="modules">组件</button>
           <button data-tab="sound">音效</button>
-          <button data-tab="shoot">模拟射击</button>
           <button data-tab="model">模型</button>
           <button data-tab="export">导出</button>
         </div>
@@ -112,7 +118,6 @@
           <div id="tab-mount" class="tab-page hidden"></div>
           <div id="tab-modules" class="tab-page hidden"></div>
           <div id="tab-sound" class="tab-page hidden"></div>
-          <div id="tab-shoot" class="tab-page hidden"></div>
           <div id="tab-model" class="tab-page hidden"></div>
           <div id="tab-export" class="tab-page hidden"></div>
         </div>
