@@ -1995,10 +1995,15 @@ async function startSimDrive() {
   if (resultBox) simRenderReport(resultBox, simAnalyzeBindings(), false);
 
   simEnsureHud();
+  // 必须在关闭镜头控制之前记录用户的原始状态，否则模拟结束后会把 controls.enabled 恢复成 false，导致无法旋转视角
+  const savedAutoRotate = controls.autoRotate;
+  const savedControlsEnabled = controls.enabled;
   controls.autoRotate = false;
   controls.enabled = false;
 
   const rig = simBuildRig();
+  rig.savedAutoRotate = savedAutoRotate;
+  rig.savedControlsEnabled = savedControlsEnabled;
   S.sim.rig = rig;
   // 切到固定的模拟视角（结束后「复位并结束」会恢复用户原来的视角）
   simApplyPose(rig, 0, 0);
