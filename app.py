@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.exporter import Studio, find_game_dir
+from core.sound_bank import SoundBankExtractor
 
 FROZEN = getattr(sys, "frozen", False)
 WEB_DIR = (Path(sys._MEIPASS) / "web") if FROZEN and hasattr(sys, "_MEIPASS") else (ROOT / "web")
@@ -29,6 +30,20 @@ CONFIG_PATH = DATA_DIR / "config.json"
 
 studio: Studio | None = None
 studio_lock = threading.Lock()
+_sound_extractors: dict[str, SoundBankExtractor] = {}
+_sound_lock = threading.Lock()
+
+
+def get_sound_extractor(st: Studio | None) -> SoundBankExtractor | None:
+    if st is None:
+        return None
+    key = str(st.game_dir)
+    with _sound_lock:
+        ex = _sound_extractors.get(key)
+        if ex is None:
+            ex = SoundBankExtractor(st.game_dir, CACHE_DIR)
+            _sound_extractors[key] = ex
+        return ex
 
 
 def load_config() -> dict:
@@ -361,6 +376,41 @@ class Handler(BaseHTTPRequestHandler):
                 import traceback
                 traceback.print_exc()
                 self._json({"ok": False, "error": f"{type(e).__name__}: {e}"}, 500)
+            return
+        if path == "/api/sim_sound":
+            if st is None:
+                return self._json({"ok": False, "error": "未找到离线版游戏目录"}, 400)
+            qs = urllib.parse.parse_qs(u.query)
+            name = (qs.get("name") or [""])[0].strip()
+            spath = (qs.get("path") or [""])[0].strip()
+            kind = (qs.get("kind") or ["cannon"])[0].strip()
+            try:
+                sec = float((qs.get("sec") or ["2.0"])[0])
+            except Exception:
+                sec = 2.0
+            try:
+                ex = get_sound_extractor(st)
+                res = ex.extract(name, spath, kind, sec)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                res = {"wav": b"", "source": "none", "sample": None, "error": f"{type(e).__name__}: {e}"}
+            if not res.get("wav"):
+                return self._json({"ok": False, "error": res.get("error") or "音效提取失败"}, 404)
+            body = res["wav"]
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Sim-Sound-Source", str(res.get("source") or "game"))
+            self.send_header("X-Sim-Sound-Sample", urllib.parse.quote(str(res.get("sample") or "")))
+            if res.get("error"):
+                self.send_header("X-Sim-Sound-Warning", urllib.parse.quote(str(res.get("error"))[:200]))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except Exception:
+                pass
             return
         if path == "/api/era_templates":
             st = get_studio()
