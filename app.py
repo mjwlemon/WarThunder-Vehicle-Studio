@@ -158,10 +158,11 @@ def suggest_game_dir() -> str | None:
     return _suggest_state["dir"]
 
 
-def pick_folder_dialog() -> dict:
+def pick_folder_dialog(description: str | None = None) -> dict:
     """在 Windows 上弹出系统文件夹选择框（通过 PowerShell + WinForms，避免阻塞界面线程）。"""
     if os.name != "nt":
         return {"ok": False, "error": "当前系统不支持弹出文件夹选择框，请直接粘贴路径。"}
+    desc = description or "选择战争雷霆离线版根目录（包含 WarThunderOffline.exe、client、data 的文件夹）"
     script = r'''
 Add-Type -AssemblyName System.Windows.Forms
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -169,7 +170,7 @@ $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 $owner.ShowInTaskbar = $false
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = "选择战争雷霆离线版根目录（包含 WarThunderOffline.exe、client、data 的文件夹）"
+$dlg.Description = "__DESC__"
 $dlg.ShowNewFolderButton = $false
 if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
   [Console]::Out.WriteLine("OK")
@@ -177,7 +178,7 @@ if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
 } else {
   [Console]::Out.WriteLine("CANCEL")
 }
-'''
+'''.replace("__DESC__", desc.replace('"', "'"))
     enc = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     if not os.path.isfile(exe):
@@ -195,6 +196,45 @@ if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
         return {"ok": False, "cancelled": True}
     err = (r.stderr or b"").decode("utf-8", errors="replace").strip()
     return {"ok": False, "error": "文件夹选择框没有正常返回" + (f"：{err[:200]}" if err else "")}
+
+
+def pick_mod_file_dialog() -> dict:
+    """弹出文件选择框选其他人的 MOD 包（.zip 或 mod.json）。"""
+    if os.name != "nt":
+        return {"ok": False, "error": "当前系统不支持弹出文件选择框，请直接粘贴路径。"}
+    script = r'''
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $false
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = "选择其他人给的 MOD 文件（.zip 或 mod.json）"
+$dlg.Filter = "MOD 压缩包 (*.zip)|*.zip|MOD 描述文件 (mod.json)|mod.json|所有文件 (*.*)|*.*"
+if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::Out.WriteLine("OK")
+  [Console]::Out.WriteLine($dlg.FileName)
+} else {
+  [Console]::Out.WriteLine("CANCEL")
+}
+'''
+    enc = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    if not os.path.isfile(exe):
+        exe = "powershell.exe"
+    try:
+        r = subprocess.run([exe, "-NoProfile", "-STA", "-EncodedCommand", enc],
+                           capture_output=True, timeout=600, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as e:
+        return {"ok": False, "error": f"无法打开文件选择框：{type(e).__name__}: {e}"}
+    out = (r.stdout or b"").decode("utf-8", errors="replace").replace("\ufeff", "").strip()
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    if lines and lines[0] == "OK" and len(lines) >= 2:
+        return {"ok": True, "file": lines[1]}
+    if lines and lines[0] == "CANCEL":
+        return {"ok": False, "cancelled": True}
+    err = (r.stderr or b"").decode("utf-8", errors="replace").strip()
+    return {"ok": False, "error": "文件选择框没有正常返回" + (f"：{err[:200]}" if err else "")}
 
 
 def get_studio() -> Studio | None:
@@ -275,7 +315,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "未找到离线版游戏目录"}, 400)
                 return
             try:
-                self._json({"ok": True, "items": st.vehicles()})
+                self._json({"ok": True, "items": st.vehicles(),
+                            "modVehicles": st.mod_vehicles(), "mods": st.mod_summaries()})
             except Exception as e:
                 self._json({"ok": False, "error": str(e)}, 500)
             return
@@ -306,6 +347,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "meta": st.editor.weapon_meta(f)})
             except Exception as e:
                 self._json({"ok": False, "error": str(e)}, 500)
+            return
+        if path == "/api/unit_weapons":
+            st = get_studio()
+            if st is None:
+                return self._json({"ok": False, "error": "未找到离线版游戏目录"}, 400)
+            qs = urllib.parse.parse_qs(u.query)
+            unit = (qs.get("unit") or [""])[0].strip()
+            if not unit:
+                return self._json({"ok": False, "error": "缺少 unit"}, 400)
+            try:
+                self._json(st.editor.unit_weapons(unit))
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                self._json({"ok": False, "error": f"{type(e).__name__}: {e}"}, 500)
             return
         if path == "/api/shells":
             st = get_studio()
@@ -400,6 +456,27 @@ class Handler(BaseHTTPRequestHandler):
             body = {}
         if u.path == "/api/pick_dir":
             self._json(pick_folder_dialog())
+            return
+        if u.path == "/api/pick_mod_file":
+            self._json(pick_mod_file_dialog())
+            return
+        if u.path == "/api/pick_mod_dir":
+            self._json(pick_folder_dialog("选择其他人给的 MOD 文件夹（里面应有 mod.json）"))
+            return
+        if u.path == "/api/mod/load":
+            st = get_studio()
+            if st is None:
+                return self._json({"ok": False, "error": "未找到离线版游戏目录，请先在设置里填写游戏目录"}, 400)
+            raw_path = str(body.get("path", "")).strip().strip('"').strip("'")
+            if not raw_path:
+                return self._json({"ok": False, "error": "请输入其他人的 MOD 文件路径（文件夹、.zip 或 mod.json）"}, 400)
+            try:
+                res = st.load_mod(raw_path)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                res = {"ok": False, "error": f"读取 MOD 时出错：{type(e).__name__}: {e}"}
+            self._json(res, 200 if res.get("ok") else 400)
             return
         if u.path == "/api/set_game":
             d, err, note = resolve_game_dir(str(body.get("dir", "")))

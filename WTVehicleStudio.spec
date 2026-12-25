@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_submodules
 
-hiddenimports = ['wtx.assets', 'webview.platforms.winforms', 'PIL._imaging', 'zstandard', 'core.era_real', 'core.exporter', 'core.ballistics', 'core.editor', 'core.version_compat', 'construct', 'blk', 'blk.binary', 'blk.text', 'vromfs', 'vromfs.bin', 'vromfs.vromfs']
+hiddenimports = ['wtx.assets', 'webview.platforms.winforms', 'PIL._imaging', 'zstandard', 'core.era_real', 'core.exporter', 'core.ballistics', 'core.editor', 'core.version_compat', 'core.mod_reader', 'construct', 'blk', 'blk.binary', 'blk.text', 'vromfs', 'vromfs.bin', 'vromfs.vromfs']
 hiddenimports += collect_submodules('parse')
 hiddenimports += collect_submodules('util')
 hiddenimports += collect_submodules('wtx')

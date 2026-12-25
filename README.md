@@ -1,12 +1,12 @@
-# WT 载具工坊（v0.9）
+# WT 载具工坊（v1.0）
 
-> 战争雷霆离线版的多版本本地 Windows 桌面载具模组工坊 —— 不用 CDK / Blender，在独立客户端里选坦克、改参数、贴 ERA、挂武器、模拟射击并一键导出模组。
+> 战争雷霆离线版的多版本本地 Windows 桌面载具模组工坊 —— 不用 CDK / Blender，在独立客户端里选坦克、改参数、贴 ERA、挂武器、读其他人的 MOD、模拟射击并一键导出模组。
 
 ## 介绍
 
 **WT 载具工坊**是一个面向小白和 Mod 制作者的 Windows 桌面客户端，针对《战争雷霆》离线版制作（已在 0.9.5 / 2.61.0.11 验证，并参考 WTModTool 自动识别游戏版本与 `mod_loader` 字段白名单，适配不同离线版版本）。它直接读取你电脑上已安装的离线版游戏文件，把真实载具模型、武器和装甲数据解析到本地，用一块可视化面板完成从「看模型」到「导出模组」的全过程：
 
-- **选车**：左侧按「国家 → 军种」筛选，显示中文称号，同一军种下按权重（BR）从低到高排序（不按轻/中/重/主战车型分组），支持按中文名或内部 id 搜索。
+- **选车**：左侧按「国家 → 军种」筛选，显示中文称号，同一军种下按权重（BR）从低到高排序（不按轻/中/重/主战车型分组），支持按中文名或内部 id 搜索；国家列表最下方还有「其他载具」，可直接读取别人给的 `.zip` / 文件夹 MOD，读出的载具和原生载具一样能预览、编辑、模拟射击和导出。
 - **看模型**：中间 3D 视口使用游戏真实模型 + PBR 贴图，可旋转、缩放、平移并重置视角。
 - **改数据**：右侧提供 基础 / 武器 / 装甲 / ERA 贴片 / 挂载 / 组件 / 音效 / 模型 / 模拟射击 / 导出 十个编辑页。
 - **真实资产**：模型、贴图、ERA 贴片、武器组件、内部模块与音效事件名都来自本机游戏文件（`client\aces.vromfs.bin` 等），首次解析后缓存在本地；仓库和程序本身不内置游戏资源。
@@ -17,13 +17,21 @@
 
 ## 界面预览
 
-![首次启动：先设置离线版游戏目录](preview_v8_setup.png)
+![读取其他人的 MOD：输入路径或浏览 ZIP / 文件夹](docs/preview_v11_mod_modal.png)
 
-![左下角显示当前游戏版本与模组字段适配](preview_v9_version.png)
+![MOD 载具加入「其他载具」：3D 预览与编辑层和原生载具一致](docs/preview_v11_mod_loaded.png)
 
-![T-80BVM 车体侧面贴 4 块真实化石侧裙软包](preview_v7_bvm_bags.png)
+![首次启动：先设置离线版游戏目录](docs/preview_v8_setup.png)
 
-![3BK18M 命中侧裙软包：165 + 400 = 565 mm，ERA 拦截](preview_v7_bvm_bag_shoot.png)
+![左下角显示当前游戏版本与模组字段适配](docs/preview_v9_version.png)
+
+![BMPT 导弹发射架挂到 T-80U 炮塔：三轴箭头拖动 + 模拟发射 9M120](docs/preview_v10_missile.png)
+
+![ERA 贴片右键进入三轴圆环旋转](docs/preview_v10_era_rotate.png)
+
+![T-80BVM 车体侧面贴 4 块真实化石侧裙软包](docs/preview_v7_bvm_bags.png)
+
+![3BK18M 命中侧裙软包：165 + 400 = 565 mm，ERA 拦截](docs/preview_v7_bvm_bag_shoot.png)
 
 ## 免责声明
 
@@ -36,30 +44,53 @@
 
 ## 下载与安装（使用者看这里）
 
-1. 打开 GitHub 仓库 [mjwlemon/WarThunder-Vehicle-Studio](https://github.com/mjwlemon/WarThunder-Vehicle-Studio)，在右侧 **Releases** 里下载最新版的 `WTVehicleStudio-v0.9-win64.zip`（或其他人分享给你的同一个压缩包）。
+1. 打开 GitHub 仓库 [mjwlemon/WarThunder-Vehicle-Studio](https://github.com/mjwlemon/WarThunder-Vehicle-Studio)，在右侧 **Releases** 里下载最新版的 `WTVehicleStudio-v1.0-win64.zip`（或其他人分享给你的同一个压缩包）。
 2. 把压缩包**完整解压**到任意位置（例如 `D:\Tools\WTVehicleStudio`），不要只把 exe 单独拖出来——`WTVehicleStudio.exe` 必须和同目录的 `_internal` 文件夹放在一起。
 3. 双击 `WTVehicleStudio.exe`。**第一次打开会进入「先告诉工坊：离线版游戏装在哪里？」引导页**，按下面步骤填写一次游戏目录即可，以后打开不用再填。
 4. 运行环境：Windows 10 / 11 64 位，系统自带 Edge WebView2 Runtime（Win11 默认有，Win10 一般随 Edge 已安装）。不需要安装 Python，也不需要联网。
 
 ## 操作流程
 
-1. **下载并解压**：从 GitHub Releases 下载 `WTVehicleStudio-v0.9-win64.zip`，完整解压到任意位置（例如 `D:\Tools\WTVehicleStudio`）。确认 `WTVehicleStudio.exe` 和同层的 `_internal` 文件夹放在一起，不要只拖 exe。
+1. **下载并解压**：从 GitHub Releases 下载 `WTVehicleStudio-v1.0-win64.zip`，完整解压到任意位置（例如 `D:\Tools\WTVehicleStudio`）。确认 `WTVehicleStudio.exe` 和同层的 `_internal` 文件夹放在一起，不要只拖 exe。
 2. **首次设置游戏目录**：双击 `WTVehicleStudio.exe` → 在引导页点「浏览文件夹…」选择离线版根目录（包含 `WarThunderOffline.exe`、`client\aces.vromfs.bin`、`data\unit-catalog.json` 的那一层）→ 点「确认并开始使用」。选到上一层或 `client` 子目录会自动定位；选错会给出中文提示，不会写入错误配置。
 3. **等待首次索引**：首次启动会建立资产索引并导出第一台载具（冷缓存约 2–4 分钟，取决于硬盘与 CPU），之后每台约 5–15 秒；界面会显示加载进度。
 4. **选择载具**：左侧先选国家，再选军种；同一军种下的载具按权重（BR）从低到高排列，可搜索中文称号或内部 id。点击载具后中间显示 3D 预览，右侧进入编辑层。
-5. **按需编辑**（右侧标签页）：
+5. **读取其他人给的 MOD（可选）**：在左侧国家列表最下方点「其他载具」→ 弹窗里填入别人给的 MOD 路径（可点「浏览 ZIP…」选 `.zip`，或点「浏览文件夹…」选解压后的 MOD 文件夹；也可以直接粘贴路径）→ 点「检查并读取」。工坊会按离线版 API 1 规则校验 `mod.json` / `vehicles.json` / 载具 `base` 与 `nativeFile`，不合法会给出中文原因；读取成功后载具出现在「其他载具」列表并直接按权重排序，3D 预览、各编辑页、模拟射击与导出都跟原生载具一致。读取只发生在内存里，不会改写你的游戏 `Mod` 目录；列表顶部「＋ 读取其他 MOD…」可继续读下一个 MOD。
+6. **按需编辑**（右侧标签页）：
    - **基础**：等级、BR、重量、极速、炮塔转速、发动机等参数；
    - **武器**：主炮 / 机枪替换，口径、射速与音效自动同步；
    - **装甲**：套用游戏原生 ERA 预设，逐段调整装甲厚度 / 材质 / HP；
-   - **ERA 贴片**：选择型号（14 种真实 ERA 模块）→ 进入贴片模式 → 点击坦克表面放置，可调尺寸与朝向；
-   - **挂载**：加载供体坦克 → 从供体选武器组件并「安装」→ 用 6 条滑杆调整位置 X/Y/Z 与旋转 X/Y/Z；
+   - **ERA 贴片**：选择型号（14 种真实 ERA 模块）→ 进入贴片模式 → 点击坦克表面放置，可调尺寸与朝向；贴好后在 3D 视口**右键任意一块 ERA** 进入三轴旋转模式，拖动红/绿/蓝圆环自由旋转，再次右键或按 Esc 退出；
+   - **挂载**：加载供体坦克 → 从供体选武器组件（主炮组件含炮管 + 炮闩/炮盾，导弹发射架如 BMPT 9M120，以及机枪）并「安装」或直接拖到主坦克表面 → 选中挂载物后用 3D 三轴手柄鼠标拖动（移动模式拖红/绿/蓝箭头；旋转模式拖三轴圆环），右侧 6 条滑杆与数字框实时同步；
    - **组件**：分色查看、单件 / 整类显隐、X 光内部模块与部件信息卡；
    - **音效**：发动机、履带、炮塔旋转、机枪旋转等音效事件绑定；
    - **模型**：实验性替换整车外观底模，可预览不影响当前编辑；
-   - **模拟射击**：选弹药与距离 → 进入瞄准模式点击坦克开火 → 查看穿深、等效装甲与 ERA 拦截结果。
+   - **模拟射击**：选发射平台（主炮，或已挂载的导弹发射架）、弹药与距离 → 进入瞄准模式点击坦克开火 → 查看穿深、等效装甲与 ERA 拦截结果。
 6. **导出模组**：切到「导出」页填写模组 id → 生成 `Mod\<模组 id>\`（`mod.json`、`vehicles.json`、`native\*.blk`，按需附带 `era_placements.json` / `mounted_weapons.json`）→ 核对实际生效的修改条目。
-7. **进游戏启用**：启动离线版 → 模组管理器 → 刷新 → 启用刚生成的模组（默认 `defaultEnabled: false`）→ 正常退出并重新启动游戏。修改或停用模组也在模组管理器中操作。
-8. **再次使用 / 换目录**：以后打开工坊直接进入载具列表；想换游戏目录点左下角「更换目录」。配置与缓存位于 `%LOCALAPPDATA%\WTVehicleStudio\`（`config.json`、`cache\`、`output\`），删除后会自动重建。
+7. **导出模组**：切到「导出」页填写模组 id → 生成 `Mod\<模组 id>\`（`mod.json`、`vehicles.json`、`native\*.blk`，按需附带 `era_placements.json` / `mounted_weapons.json`）→ 核对实际生效的修改条目。从「其他载具」的 MOD 载具派生新模组时，新载具 `base` 会写回游戏本体基型，并把源 MOD 里被引用到的自定义武器 BLK 一并复制到新模组命名空间、改写 BLK 内引用路径。
+8. **进游戏启用**：启动离线版 → 模组管理器 → 刷新 → 启用刚生成的模组（默认 `defaultEnabled: false`）→ 正常退出并重新启动游戏。修改或停用模组也在模组管理器中操作。
+9. **再次使用 / 换目录**：以后打开工坊直接进入载具列表；想换游戏目录点左下角「更换目录」。配置与缓存位于 `%LOCALAPPDATA%\WTVehicleStudio\`（`config.json`、`cache\`、`output\`），删除后会自动重建。
+
+## v1.0 新增：读取其他人给的 MOD 文件（「其他载具」）
+
+- **入口**：左侧「选择国家」第 1 步列表最下方新增「其他载具」。还没读过 MOD 时点击直接弹出「读取其他人的 MOD 文件」输入框；读过后点击会显示已加载的 MOD 载具列表，列表顶部有「＋ 读取其他 MOD…」可继续添加，支持同时读取多个不同 id 的 MOD（相同 id 重新读取会替换旧条目并清掉旧模型缓存）。
+- **支持三种路径**：`.zip` 压缩包（顶层必须有 `mod.json`，与游戏模组管理器要求一致；如果压缩包里多套了一层文件夹会提示重新打包或解压后选文件夹）、解压后的 MOD 文件夹、或文件夹里的 `mod.json` 本身。弹窗提供「浏览 ZIP…」「浏览文件夹…」按钮，也可以直接粘贴路径。
+- **按游戏 API 1 规则校验**：只读、不解压执行任何代码；校验 `apiVersion: 1`、模组 `id` 格式、`version`、`dependencies`、`vehicles.json` 字段白名单、载具 id 必须以 `mod_<模组id>_` 开头、`base` 必须是本机游戏载具目录里的独立基型、`rank` 1–9、`battleRating` 1–15、`nativeFile` 不得越出 MOD 包目录，以及 `nativeFiles` 只能落到 `gamedata/weapons/mod_<模组id>/` 下的小写 `.blk`。ZIP 解压总大小 ≤128 MiB、JSON ≤4 MiB、最多 256 台载具。无效路径、不是 MOD、ZIP 套层、机制类没有载具的 MOD 都会给出中文原因，不会把无效条目塞进列表。
+- **读出的内容丰富可用**：载具显示名称 / 等级 / 权重取自 `vehicles.json`，模型与基础参数优先使用 MOD 自带 `nativeFile` BLK（没有则用基型 BLK），MOD 自带的 `nativeFiles` 武器 BLK 会登记进武器下拉与武器元数据解析（口径、音效、弹药）；`other` 列表直接按 BR 从低到高排序。
+- **编辑能力与原生一致**：基础 / 武器 / 装甲 / ERA 贴片 / 挂载 / 组件 / 音效 / 模拟射击 / 模型 / 导出 十个标签页全部复用原生逻辑；3D 预览优先尝试 MOD BLK 里的 `model`，找不到时回退基型模型；`_xray` / `_dmg` 模块模型同样按 MOD 模型名 → 基型模型名回退。
+- **MOD 自带自定义模型 / 贴图（v1.0 新增）**：支持 0.9.5+ 的独立资产包（如 ZTZ100 的 `ow-ZTZ100_v014_assets` 文件夹或同名资产 ZIP）。读取 MOD 时自动在 MOD 同目录查找 `content*/**/*.grp` 资产；支持 `GRP30` 模型包、DxP2 v3 纹理包、无 content-size 的 zstd 帧；无需把资产安装进游戏根目录。若资产 ZIP 未解压，工坊只解出需要的 `.grp` 与 `.dxp.bin` 到缓存。对模型空间异常导致错位的履带（`track_l` / `track_r`），会自动挂回对应骨骼节点并修正朝向。
+- **导出兼容**：从 MOD 载具派生新模组时，`base` 改回游戏本体基型，载具 id 使用 `mod_<新模组id>_<基型id>`；源 MOD 中 Blk 引用到的自定义武器 BLK 会自动复制到新模组的 `native/weapons/` 并加入 `mod.json` 的 `nativeFiles`，同时改写 BLK 内的引用路径。
+- **只读不改游戏目录**：读取外部 MOD 只在工坊内存中登记，不会往你的游戏 `Mod` 目录写文件；只有你点「导出」时才会生成新的 `Mod\<模组id>\`。
+
+## v0.10 新增：炮管炮闩绑定、三轴鼠标拖动、ERA 右键旋转、导弹发射架
+
+- **主炮炮管 + 炮闩/炮盾绑定为一个组件**：挂载页里供体的主炮不再拆成「炮管」和「炮闩」两项，而是合并为「主炮组件（炮管 + 炮闩/炮盾）」——同时复制 `gun_barrel*` 炮管、`bone_gun` 炮盾/炮闩本体以及 `gun_mask*` 炮盾蒙皮（BMPT 这类多炮管载具的 `gun_barrel_01/02` 也按同一规则归组）。组件以炮闩/炮盾中心作为旋转与对齐基准，安装到主坦克时自动对准主炮位置，拖动旋转不会出现炮管和炮闩脱节。
+- **供体武器 XYZ 三轴鼠标拖动**：在「挂载」页选中已安装的武器（主炮 / 导弹发射架 / 机枪）后，3D 视口出现红(X)/绿(Y)/蓝(Z) 三轴手柄——「移动」模式拖箭头改位置 X/Y/Z，「旋转」模式拖三轴圆环改俯仰/偏航/滚转（本地坐标系）；拖动时右侧 6 条滑杆与数字框实时同步。也可以直接把供体武器组件卡片拖到主坦克表面，落点即初始安装位置。
+- **ERA 贴片右键三轴自由旋转**：在「ERA 贴片」页贴好砖块后，在 3D 视口**右键点击任意一块 ERA** 即进入旋转模式（左侧列表对应砖块高亮并显示「旋转中」），拖动红/绿/蓝三轴圆环即可绕三个轴自由旋转，姿态四元数实时写回贴片；再次右键该砖块、右键空白处或按 `Esc` 退出。刚贴完还在贴片模式时直接右键砖块也可以（会自动退出贴片模式并进入旋转）。
+- **导弹发射架可挂到其他坦克并模拟发射**：
+  - 供体组件新增「导弹发射架」（如 BMPT 的 9M120、BMP-2M 的 9M133）：扫描 `bone_rocket*` 挂点向上找到所属武器节点，提取发射管/发射架真实网格（BMPT 约 21,582 三角面），排除同级的机枪、舱盖、观瞄等无关子节点；初始锚点只按炮塔本体包围盒计算，避免被天线/旗杆拉到半空。
+  - 挂载到主坦克后，在「模拟射击」页的「发射平台」下拉里切换到该导弹发射架即可读取供体导弹武器 BLK 的弹药（如 9M120：ATGM、初速 550 m/s、破甲战斗部 800 mm，备弹 4 发），距离档位扩展为 300 / 500 / 1000 / 2000 / 3000 / 4000 m；开火后播放导弹专属特效（尾焰轨迹、飞行的发光弹体、延迟命中爆点），结果卡显示「发射平台」；导弹命中 ERA 时同样按化学战斗部触发拦截计算。导弹弹药与穿深读取自 `commonWeapons` 的发射器 BLK，命令行/后端 `/api/shoot` 新增 `weaponFile` 参数指定发射器。
+  - **导出**：`mounted_weapons.json` 记录 `weaponType: "missile"`、`weaponFile`、`weaponLabel`、`weaponShells`。同时会尝试向主坦克 `native/<unit>.blk` 的 `commonWeapons` 追加一个 `triggerGroup="special"` 的导弹武器槽（优先分配空闲的 `gunner4`~`gunner7`，复制供体发射器 BLK 的弹药与供弹数，射界/稳定器/炮口发射点沿用主炮）——**该武器槽注入为实验性功能**，已通过本机后端解析与生成文件检查，但尚未进离线版试驾实际发射验证；不同载具的 special 触发组绑定可能不同，若游戏内无法开火请以工坊内模拟射击与预览为准，并反馈载具型号。
 
 ## v0.9 新增：多游戏版本适配（参考 WTModTool）
 
@@ -122,7 +153,7 @@
   - 旋转 X（俯仰）、Y（偏航）、Z（滚转），单位度，按 XYZ 顺序。
   - 支持「回到初始位姿」「旋转归零」「删除此挂载」「清空全部挂载」；选中挂载物带橙色高亮框。
 - **多件 / 多供体混装**：可同时从多辆供体坦克各装多件武器；切换供体时已安装的挂载与贴图保留。移除供体时会等挂载清空后再释放共享贴图。
-- **导出**：挂载姿态随模组写入 `Mod/<模组 id>/mounted_weapons.json`（含来源供体、节点名、位置、旋转、缩放与坐标系说明）。**导出边界**：与 ERA 实物贴片相同，挂载数据用于工坊 3D 预览与记录，不向游戏内实体模型 / DM 挂点注入几何；游戏里不会多出一根真实炮管。
+- **导出**：挂载姿态随模组写入 `Mod/<模组 id>/mounted_weapons.json`（含来源供体、节点名、类型、位置、旋转、缩放与坐标系说明）。**导出边界**：普通炮管 / 机枪挂载用于工坊 3D 预览与记录，不向游戏内实体模型 / DM 挂点注入几何，游戏里不会多出一根真实炮管；**v0.10 起安装导弹发射架时会额外尝试向主坦克 BLK 注入 `special` 导弹武器槽（实验性，详见 v0.10 章节）**。
 
 ## v0.3 新增
 
@@ -153,45 +184,47 @@
    - **基础**：显示名称、等级、BR、银狮/研发点、重量、前进/倒车极速、加速度、炮塔转速、发动机功率/RPM。
    - **武器**：主炮按口径筛选后从 745 门游戏内主炮里选；机枪/同轴武器从 102 挺里选。读取武器 BLK 的口径、开火音效、枪口特效、射击间隔；换武器即同步换掉音效与炮口表现。
    - **装甲**：套用游戏原生 ERA 预设（覆盖全部 ERA 挂点）；逐段改 `armorClass`、`armorThickness`、`hp`。
-   - **ERA 贴片**：默认已选本车真实 ERA 型号（下拉按家族分组，共 14 种，含化石软包 / 侧裙 / 炮塔楔形等）→ 选变体 / 尺寸 / 朝向 → 进入贴片模式 → 点击坦克表面放置真实 ERA 模块；同一辆坦克可混用多种变体，可撤销、删除、清空；列表显示变体、贴点方位、模型来源、本车真实防护与是否已被模拟消耗。
-   - **挂载**：搜索并加载供体坦克到主坦克旁边 → 在「供体武器组件」里点「安装」→ 在「已安装到主坦克」里选中，用 6 条滑杆调整位置 X/Y/Z 与旋转 X（俯仰）/ Y（偏航）/ Z（滚转）。坐标以主坦克中心底面为原点，车头为 +X。
+   - **ERA 贴片**：默认已选本车真实 ERA 型号（下拉按家族分组，共 14 种，含化石软包 / 侧裙 / 炮塔楔形等）→ 选变体 / 尺寸 / 朝向 → 进入贴片模式 → 点击坦克表面放置真实 ERA 模块；同一辆坦克可混用多种变体，可撤销、删除、清空；列表显示变体、贴点方位、模型来源、本车真实防护与是否已被模拟消耗。贴好后在 3D 视口右键任意一块 ERA（或点列表里的「旋转」按钮）进入三轴旋转，拖动红/绿/蓝圆环调整姿态；再次右键该砖块、右键空白处或按 Esc 退出。
+   - **挂载**：搜索并加载供体坦克到主坦克旁边 → 在「供体武器组件」里点「安装」（或把组件卡片直接拖到主坦克表面）→ 在「已安装到主坦克」里选中，3D 视口出现红/绿/蓝三轴手柄：切「移动」拖箭头改位置 X/Y/Z，切「旋转」拖圆环改俯仰/偏航/滚转（本地坐标）；也可用右侧 6 条滑杆/数字框精调，拖动时两边实时同步。坐标以主坦克中心底面为原点，车头为 +X。主炮组件已把炮管、炮闩/炮盾、炮盾蒙皮绑成一个整体；BMPT / BMP-2M 的导弹发射架会单独列为可挂载组件。
    - **组件**：模块化查看坦克全部节点——分色显示、整类/单件开关、点击高亮、双击或点列表聚焦；勾选「X 光内部模块」可叠加游戏 `_xray` 里的发动机 / 弹药架 / 乘员 / 复合装甲层，并调整外壳透明度。
    - **音效**：发动机、履带、炮塔旋转、机枪旋转等原生音效事件名，带原版载具候选下拉，也可手填。
-   - **模拟射击**：选弹药、距离、部位判定 → 进入瞄准模式 → 点击坦克开火 → 查看结果与 3D 特效。
+   - **模拟射击**：选发射平台（主炮 / 已挂载导弹发射架）→ 选弹药、距离、部位判定 → 进入瞄准模式 → 点击坦克开火 → 查看结果与 3D 特效。选择导弹发射架时弹药与穿深自动改为读取该发射器 BLK（如 9M120 反坦克导弹），距离档位为 300–4000 m，播放导弹飞行与命中特效，结果卡显示「发射平台」。
    - **模型**：把整车外观底模换成游戏内其他载具底模，可预览不影响当前编辑（实验性）。
-   - **导出**：填写模组 id，生成 `Mod/<模组 id>/`（`mod.json`、`vehicles.json`、`native/*.blk`，有贴片时附带 `era_placements.json`，有挂载时附带 `mounted_weapons.json`），显示实际生效的每一条修改。
+   - **导出**：填写模组 id，生成 `Mod/<模组 id>/`（`mod.json`、`vehicles.json`、`native/*.blk`，有贴片时附带 `era_placements.json`，有挂载时附带 `mounted_weapons.json`）；挂载导弹发射架时会向主坦克 BLK 的 `commonWeapons` 追加 `triggerGroup="special"` 导弹武器槽（实验性，见 v0.10 说明），并显示实际生效的每一条修改。
 5. 启用模组：启动离线版 → 模组管理器 → 刷新 → 启用生成的模组（默认 `defaultEnabled: false`）→ 正常退出并重启游戏。
 
 缓存和配置在 `%LOCALAPPDATA%\WTVehicleStudio\`（`config.json` 保存游戏目录，`cache\`、`output\` 存放导出缓存），删掉可还原；想换游戏目录用左下角「更换目录」即可。
 
 ## 项目结构（GitHub 仓库）
 
-- `app.py`、`core/`、`web/`、`build.ps1`、`WTVehicleStudio.spec`：工坊自身的全部源码与打包脚本。
-- `vendor.zip`：运行与打包所需的第三方组件（wt-asset-explorer / Dagor Asset Explorer / WOP 解析器 / Three.js / 中文本地化表等，遵循各自原有许可）。从源码构建前先把它解压到项目根目录，会还原 `vendor/` 与 `web/vendor/`。
-- 仓库根目录的 `preview_*.png`：界面预览截图（`preview_v8_setup.png` 为 v0.8 首次启动引导页，`preview_v7_bvm_bags.png` 为 T-80BVM 化石软包贴片，`preview_v7_bvm_bag_shoot.png` 为模拟射击拦截结果）。
-- 仓库不包含游戏本体、游戏导出的模型缓存和打包产物；可直接运行的完整程序在 Releases 的 `WTVehicleStudio-v0.9-win64.zip` 里。从源码构建：安装 Python 3.11+ 后，解压 `vendor.zip` 到项目根目录，再执行 `pip install -r requirements.txt` 与 `powershell -File build.ps1`。
+- `app.py`、`core/`、`web/`、`vendor/`、`build.ps1`、`WTVehicleStudio.spec`：工坊自身的全部源码、打包脚本与运行所需依赖（`vendor/` 为 wt-asset-explorer / Dagor Asset Explorer / WOP 解析器 / 中文本地化表等第三方组件，遵循各自原有许可）。
+- `docs/`：界面预览截图（`preview_v11_mod_modal.png` 为读取他人 MOD 的路径输入弹窗，`preview_v11_mod_loaded.png` 为 MOD 载具加入「其他载具」后的编辑界面，`preview_v8_setup.png` 为 v0.8 首次启动引导页，`preview_v9_version.png` 为左下角版本适配信息，`preview_v10_missile.png` 为 BMPT 导弹发射架挂到 T-80U 并模拟发射 9M120，`preview_v10_era_rotate.png` 为 ERA 贴片右键三轴旋转，`preview_v7_bvm_bags.png` 为 T-80BVM 化石软包贴片，`preview_v7_bvm_bag_shoot.png` 为模拟射击拦截结果）。
+- 仓库不包含游戏本体、游戏导出的模型缓存和打包产物；可直接运行的完整程序在 Releases 的 `WTVehicleStudio-v1.0-win64.zip` 里。从源码构建：安装 Python 3.11+ 后执行 `pip install -r requirements.txt` 与 `powershell -File build.ps1`。
 
 ## 实现
 
-- `app.py`：pywebview（Edge WebView2）开窗口 + 本地随机端口 HTTP 服务；`--serve` 仅起服务；`--decode-blk` 作为独立子进程解码单个原生 BLK（规避解析库同进程二次解码卡死）。主要路由：`GET /api/status`（含 `configured/savedDir/savedInvalid/suggestedDir/versionInfo`）、`POST /api/set_game`（校验并保存目录，返回版本适配信息）、`POST /api/pick_dir`（Windows 文件夹选择框）、`GET /api/shells?unit=`、`POST /api/shoot`、`GET /api/era_templates?unit=`（v0.6 起替代旧 `/api/era_template`）、`GET /api/module_model?unit=&kind=xray|dmg`、`GET /api/module_info?unit=`、`/api/export`、`/api/mod/create`。首次启动不会自动采用探测结果，必须由用户在引导页确认目录后才会创建 `Studio`。
+- `app.py`：pywebview（Edge WebView2）开窗口 + 本地随机端口 HTTP 服务；`--serve` 仅起服务；`--decode-blk` 作为独立子进程解码单个原生 BLK（规避解析库同进程二次解码卡死）。主要路由：`GET /api/status`（含 `configured/savedDir/savedInvalid/suggestedDir/versionInfo`）、`POST /api/set_game`（校验并保存目录，返回版本适配信息）、`POST /api/pick_dir`（Windows 文件夹选择框）、`GET /api/vehicles`（v1.0 起额外返回 `modVehicles` 与 `mods`）、`POST /api/mod/load`（v1.0 新增，校验并读取外部 MOD 路径）、`POST /api/pick_mod_file` / `POST /api/pick_mod_dir`（v1.0 新增，选 `.zip` / MOD 文件夹）、`GET /api/shells?unit=`、`GET /api/unit_weapons?unit=`（v0.10 新增，返回单位 `commonWeapons` 里的主炮 / 机枪 / 导弹发射器与弹药块）、`POST /api/shoot`（v0.10 起支持 `weaponFile` 指定导弹发射器）、`GET /api/era_templates?unit=`（v0.6 起替代旧 `/api/era_template`）、`GET /api/module_model?unit=&kind=xray|dmg`、`GET /api/module_info?unit=`、`/api/export`、`/api/mod/create`。首次启动不会自动采用探测结果，必须由用户在引导页确认目录后才会创建 `Studio`。
+- `core/mod_reader.py`（v1.0 新增）：只读读取外部 MOD 包（文件夹 / `.zip` / `mod.json`），按离线版 API 1 规则校验 `mod.json`、`vehicles.json`、载具 `base` / `nativeFile` / `nativeFiles` 与大小/路径限制；兼容 0.9.5+ 的 `previousUnit / newReleaseBadge / economySource` 等扩展字段（读取时保留，导出时按当前版本白名单过滤），返回载具信息、原生 BLK 文本、MOD 自定义武器 BLK 与警告列表。
+- `core/blktext.py`：同时兼容带引号的 BLK 导出风格与 0.9.5+ MOD 的紧凑裸键风格（如 `model:t="ztz100"`、`DamageParts{`），并按源文件风格回写。
+- `core/exporter.py`（v1.0 增补）：新增本地 MOD 资产库回退（自动索引 MOD 随包资产文件夹 / 从资产 ZIP 提取 `grp + dxp.bin`），并修复 `vendor/wtae` 对 `GRP30`、DxP2 v3、无长度 zstd 帧的解析。
 - `core/version_compat.py`（v0.9 新增）：参考 WTModTool 的 `clientVersion` + `archive_version()` + `mod_loader.py` 白名单思路，探测游戏版本、基础资源包版本与模组 schema，并按白名单过滤 `vehicles.json` 字段。
-- `core/exporter.py`：包装 wt-asset-explorer 的 `wtx.assets`，读取离线版 GRP 导出 GLB；`export_module_model()` 导出 `<model>_xray` / `_dmg`；`export_era_templates()` 从实装 ERA 的供体载具提取真实 `ex_era_*` 砖（缓存到 `output/era_real/`）；共用基型载具回退读取单位 BLK `model` 字段。
+- `core/exporter.py`：包装 wt-asset-explorer 的 `wtx.assets`，读取离线版 GRP 导出 GLB；`export_module_model()` 导出 `<model>_xray` / `_dmg`；`export_era_templates()` 从实装 ERA 的供体载具提取真实 `ex_era_*` 砖（缓存到 `output/era_real/`）；共用基型载具回退读取单位 BLK `model` 字段；v1.0 新增 `load_mod()` / `mod_vehicles()` / `mod_summaries()` / `vehicle_info()`，MOD 载具导出模型失败时按 MOD `model` → 游戏本体基型模型回退，`_xray` / `_dmg` 同样回退基型。
 - `core/era_real.py`（v0.6 新增）：`ERA_REAL_SPECS` 定义 14 种真实 ERA 模块（家族/变体/供体载具/节点/对应 DamageParts 段）；从游戏原生 GLB 提取单个 `ex_era_*` 节点为独立小 GLB（保留顶点/法线/UV/材质，基础色贴图缩到 ≤1024 后内嵌 JPEG），并计算真实尺寸。
-- `core/ballistics.py`：弹药解析（`weapon_txt` 缓存）、De Marre / Lanz-Odermatt / 破甲战斗部穿深、空气阻力降速、斜穿/跳弹、DamageParts 装甲段与 ERA 真实防护（本车段 + 贴点方位）、ERA 拦截判定与单位命中求解。
-- `core/editor.py`：中文名称、单位/武器 BLK 解码、武器库、ERA/音效预设、`era_protection()` / `era_profile_for()` 读取本车 ERA 分段真实数值、`damage_parts()` 展开 DamageParts（含父级继承的厚度/材质/HP）；`create_mod()` 支持写入含真实防护值的 `era_placements.json` 与 `mounted_weapons.json`。
-- `core/blktext.py`：文本 BLK 解析/修改/序列化，保留原始类型与格式。
-- `web/`：Three.js r170 PBR 预览 + 三栏编辑器界面（原生 JS，无框架）；贴片使用射线拾取 + 表面法线姿态；射击使用射线拾取 + 命中节点归类 + 3D 弹道/命中特效。
+- `core/ballistics.py`：弹药解析（`weapon_txt` 缓存）、De Marre / Lanz-Odermatt / 破甲战斗部穿深、空气阻力降速、斜穿/跳弹、DamageParts 装甲段与 ERA 真实防护（本车段 + 贴点方位）、ERA 拦截判定与单位命中求解；v0.10 新增 `get_shells_file()` 解析任意武器 BLK 的弹药（含 ATGM 从 `rocket.maxSpeed/startSpeed/endSpeed` 取速），`shoot()` 支持 `weaponFile` 覆盖主炮弹药；v1.0 扩展 ZTZ100 风格 `DamageParts` 区域识别（`body_XX_side_dm`、`ex_armor_body_*`、`composite_armor_turret_*` 等），按命中方位匹配原生 ERA，`gun` 区域不再误触发 ERA。
+- `core/editor.py`：中文名称、单位/武器 BLK 解码、武器库、ERA/音效预设、`era_protection()` / `era_profile_for()` 读取本车 ERA 分段真实数值、`damage_parts()` 展开 DamageParts（含父级继承的厚度/材质/HP）；v0.10 新增 `unit_weapons()`（解析 `commonWeapons/Weapon` 并识别导弹发射器）与 `_inject_missile_weapon()`（导出时向主坦克 `commonWeapons` 追加 special 导弹槽）；`create_mod()` 支持写入含真实防护值的 `era_placements.json` 与 `mounted_weapons.json`（导弹挂载含 `weaponType/weaponFile/weaponLabel/weaponShells`）；v1.0 新增 `register_mod()` / `mod_unit_info()` / `mod_base()` / `weapon_catalog_full()`，MOD 载具的 BLK 文本、武器解码、口径音效与武器库优先走 MOD 自带文件，`create_mod()` 对 MOD 载具改用游戏本体基型并在新模组命名空间携带源 MOD 自定义武器。
+- `web/`：Three.js r170 PBR 预览 + 三栏编辑器界面（原生 JS，无框架）；贴片使用射线拾取 + 表面法线姿态；射击使用射线拾取 + 命中节点归类 + 3D 弹道/命中特效；v0.10 引入 three 官方 `TransformControls`（`web/vendor/three/addons/controls/TransformControls.js`）实现挂载武器三轴移动/旋转手柄与 ERA 贴片右键三轴旋转，拖动回写状态并双向同步侧栏滑杆。
 
 ## 已知边界
 
 - 编辑层当前只支持**陆军坦克/装甲车辆**；空军、直升机、舰艇点选模型正常，但编辑页会提示暂不支持。
+- 外部 MOD 若使用游戏本体资产库中不存在的自定义模型名，工坊会先搜索 MOD 同目录的自定义资产文件夹 / 资产 ZIP（支持 `GRP30` 与 DxP2 v3）；只有完全找不到资产时，3D 预览才回退到该载具 `base` 的游戏本体模型（离线版 API 1 的 `nativeFiles` 本身只允许放武器 BLK，自定义模型需走 0.9.5+ 的 `content/pkg_local/res/pkg_local_/` 资产包）。
 - 模拟射击是**基于游戏 BLK 参数与公开公式的近似模型**，用于直观验证弹药/装甲/ERA 交互；不复刻官方逐层复合装甲、转正、碎弹与概率跳弹，数值可能与游戏内实际存在偏差。
 - ERA 实物贴片现在使用游戏真实 ERA 模型与本车 DamageParts 真实数值，但仅保存在工坊与模组附带 JSON 中并参与工坊模拟射击，不向游戏内注入新增实体 ERA 几何；游戏内 ERA 参数修改请用「装甲」页预设。
 - ERA 目录中的 14 种实物模块来自 T-72B3（2017）、T-90A、T-80BVM 三台供体载具的 `ex_era_*` 节点；其它载具独有的 ERA 外形（如果有）不会自动枚举。软包类 `segment` 字段只在本车确实拥有同名 DamageParts 段时生效（如 T-80BVM），否则按贴点方位回退。
 - 组件视图的外观模块按主 GLB 节点名分组：主视觉模型把部分车体/炮塔合并成一个大网格（如 T-80U-E1 的 `@root_*`、`bone_turret`）时，只能整块选中/隐藏；更细的装甲板厚度与内部模块请配合 X 光层、DamageParts 信息卡查看。个别外观节点名与 DamageParts 受击板名不是一一对应，信息卡会标注「近似匹配」或「未直接匹配」。
-- 外车武器挂载同样只保存在工坊与 `mounted_weapons.json` 中：可在工坊里并排查看、安装与实时调姿，但不会改变游戏内载具的实体炮管/挂点/开火逻辑；供体武器组件依赖游戏节点命名（`gun_barrel` / `bone_gun` / `bone_mg_*` 等），节点命名特殊的载具可能只识别出部分组件。
+- 外车武器挂载的姿态保存在工坊与 `mounted_weapons.json` 中，可在工坊里并排查看、安装、三轴拖动调姿并参与模拟射击；普通炮管 / 机枪不会改变游戏内实体造型或 DM。**导弹发射架**在导出时会尝试向主坦克 BLK 注入 `special` 导弹武器槽，但该注入属实验性：已校验生成文件字段与工坊模拟射击，尚未在离线版游戏内实际试驾发射，`gunner4`~`gunner7` 的触发组是否被各载具火控绑定需进游戏确认。供体武器组件依赖游戏节点命名（`gun_barrel` / `bone_gun` / `bone_rocket` / `bone_mg_*` 等），节点命名特殊的载具可能只识别出部分组件。
 - 原车 ERA 挂点在模拟射击中按 `DamageParts` 装甲段识别（节点名含 `era`）；模型节点名被改写的特殊载具可改用「命中部位判定」手动指定部位。
-- 「组件模型」目前通过替换整车外观底模实现整套外观；外车武器挂载可在工坊里把真实武器网格拼到任意坦克上预览与导出，但不会注入游戏内 DM/骨骼。
+- 「组件模型」目前通过替换整车外观底模实现整套外观；外车炮管 / 机枪挂载可在工坊里把真实武器网格拼到任意坦克上预览与导出，但不会注入游戏内 DM/骨骼；导弹发射架可额外注入实验性武器槽（见上）。
 - 音效采用游戏原生事件名绑定，没有内置试听；FMOD `.bank` 未解码。
 - 换主炮会改变口径/弹道/音效/射速，但不会自动替换炮管外形模型。
 - 换底模为实验性，骨架/伤害模型差异太大时可能错位或加载失败，请先在离线试驾验证。
@@ -207,4 +240,4 @@ python app.py --serve    # 只起本地服务，打印端口
 powershell -File build.ps1   # 重新打包 onedir
 ```
 
-首次启动十四种 ERA 模块会导出 3 台供体并逐个抽取（首次约 1–2 分钟，之后走缓存约 0.5 秒），缓存位于 `%LOCALAPPDATA%\WTVehicleStudio\output\era_real\era_<id>.glb`。
+验收脚本：`scripts\shot.py`（截图）、`scripts\ui_test.py`（导航 → 编辑各页 → 导出端到端）；v0.4 挂载流程可参考 `cache\tmp_mount_full.py`，v0.5 组件视图（分色、选中、X 光加载、单件/整类显隐、退出还原、切换载具）可参考 `cache\tmp_mod_test.py`。v0.7 十四种 ERA 模块首次会导出 3 台供体并逐个抽取（实测首次约 1–2 分钟，之后走缓存约 0.5 秒），缓存位于 `output/era_real/era_<id>.glb`。
