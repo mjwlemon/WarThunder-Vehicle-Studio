@@ -425,7 +425,7 @@ class Editor:
 
     def unit_weapons(self, unit: str) -> dict:
         """返回载具 commonWeapons 的武器摘要；导弹发射架附带已解析的导弹弹药。"""
-        from . import ballistics
+        from . import ammo
         root = blktext.parse(self.unit_text(unit))
         cw = root.first_block("commonWeapons")
         out = []
@@ -448,7 +448,7 @@ class Editor:
                 }
                 if is_missile:
                     try:
-                        res = ballistics.get_shells_file(self, unit, fn)
+                        res = ammo.get_shells_file(self, unit, fn)
                         shells = res.get("shells") or []
                         entry["shells"] = shells
                         first = shells[0] if shells else None
