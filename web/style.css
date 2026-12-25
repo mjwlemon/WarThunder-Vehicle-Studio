@@ -169,6 +169,7 @@ body.placing #viewer, body.shooting #viewer { cursor: crosshair; }
   border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; font-size: 11px; }
 .era-item .meta { color: var(--muted); font-size: 10px; }
 .era-item.consumed { opacity: 0.55; }
+.era-item.active { border-color: var(--accent); background: rgba(242, 179, 61, 0.09); }
 .era-item .rm { border: none; background: none; color: #ff9b9b; cursor: pointer; font-size: 11px; padding: 0 2px; }
 .shot-result { border-radius: 10px; padding: 11px 12px; border: 1px solid var(--line); background: #0e141b; }
 .shot-result.penetrate { border-color: rgba(82, 201, 139, 0.55); background: rgba(82, 201, 139, 0.07); }
@@ -181,6 +182,7 @@ body.placing #viewer, body.shooting #viewer { cursor: crosshair; }
 .shot-summary { font-size: 12px; color: #d4e0ee; margin-bottom: 8px; }
 .shot-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; font-size: 11px; }
 .shot-grid .k { color: var(--muted); display: block; font-size: 10px; }
+.shot-grid .wide { grid-column: 1 / -1; }
 .shot-grid .v { color: var(--text); font-weight: 600; word-break: break-all; }
 .shot-bar { height: 8px; border-radius: 999px; background: #1b2430; overflow: hidden; margin: 8px 0 4px; display: flex; }
 .shot-bar .pen { background: linear-gradient(90deg, #3fb37b, #7ce7b1); height: 100%; }
@@ -207,6 +209,9 @@ body.placing #viewer, body.shooting #viewer { cursor: crosshair; }
 .part-item, .mount-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #0e141b;
   border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 11px; }
 .mount-item { cursor: pointer; }
+.part-item[draggable="true"] { cursor: grab; }
+.part-item[draggable="true"]:active { cursor: grabbing; }
+.part-item .chip { margin-left: 4px; }
 .mount-item:hover { border-color: #34465c; }
 .mount-item.active { border-color: var(--accent); background: rgba(242, 179, 61, 0.08); }
 .part-item .pn, .mount-item .pn { font-size: 12px; font-weight: 600; color: #dbe6f3; }
@@ -320,3 +325,16 @@ body.modules-mode #viewer { cursor: crosshair; }
   border-radius: 6px;
   line-height: 1.65;
 }
+
+/* 其他人的 MOD 入口与弹窗 */
+.nav-sep { display: flex; align-items: center; gap: 8px; margin: 12px 4px 6px; color: var(--muted); font-size: 11px; letter-spacing: 0.08em; }
+.nav-sep::before, .nav-sep::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.mod-banner { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; margin: 0 0 10px; border-radius: 9px; cursor: pointer;
+  border: 1px dashed #3c6a8f; background: rgba(98, 182, 255, 0.08); }
+.mod-banner:hover { border-color: #62b6ff; background: rgba(98, 182, 255, 0.14); }
+.mod-banner b { font-size: 13px; color: #9ed0ff; font-weight: 600; }
+.mod-banner span { font-size: 11px; color: var(--muted); }
+.mod-src-box { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); font-size: 11px; line-height: 1.65; }
+.mod-src-line { color: #9fc0e2; }
+.mod-warn-line { color: #f2b33d; }
+.modal-hint { color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 8px; min-height: 0; }

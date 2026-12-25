@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
@@ -9,6 +10,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 const GROUP_ORDER = ['army', 'aviation', 'helicopters', 'ships', 'boats'];
 const GROUP_ZH = { army: '陆军', aviation: '空军', helicopters: '直升机', ships: '海军', boats: '近岸舰艇' };
 const COUNTRY_ORDER = ['美国', '德国', '苏联', '英国', '日本', '中国', '意大利', '法国', '瑞典', '以色列'];
+const MOD_COUNTRY = '其他载具';
 
 const S = {
   vehicles: [],
@@ -40,18 +42,22 @@ const S = {
   shoot: {
     unit: null, shells: null, loading: false, shellId: null,
     distance: 300, zone: 'auto', mode: false, busy: false, result: null,
+    platformId: 'main', weaponFile: null,
   },
   // 外车武器挂载
   mounts: [],
   nextMountId: 1,
   selectedMountId: null,
   mountHelper: null,
+  mountGizmoMode: 'translate',
+  eraRotateId: null,
+  gizmoTarget: null,
   mainBox: null,
   mainLabel: null,
   donorLabel: null,
   donor: {
     unit: null, name: '', meta: null, root: null, box: null,
-    parts: [], loading: false, token: 0, search: '', pick: '', error: null,
+    parts: [], weapons: [], loading: false, token: 0, search: '', pick: '', error: null,
   },
   // 模块化组件视图
   mod: {
@@ -79,6 +85,8 @@ const S = {
     savedCamera: null,
     error: null,
   },
+  // 其他人给的 MOD（运行时读取，不写入游戏目录）
+  modLib: { vehicles: [], summaries: [] },
 };
 
 /* ================= three.js 场景 ================= */
@@ -124,6 +132,34 @@ const mountGroup = new THREE.Group();
 scene.add(mountGroup);
 const labelGroup = new THREE.Group();
 scene.add(labelGroup);
+// 三维三轴操作手柄：挂载武器移动/旋转、ERA 右键自由旋转
+const round3 = (v) => Math.round((Number(v) || 0) * 1000) / 1000;
+function normDeg(v) { v = Number(v) || 0; v = ((v + 180) % 360 + 360) % 360 - 180; return Math.round(v * 10) / 10; }
+const gizmo = new TransformControls(camera, canvas);
+gizmo.setSize(0.85);
+gizmo.setSpace('world');
+const gizmoHelper = gizmo.getHelper();
+gizmoHelper.visible = false;
+scene.add(gizmoHelper);
+gizmo.addEventListener('dragging-changed', (e) => {
+  controls.enabled = !e.value;
+  if (e.value) { controls.autoRotate = false; const ar = $('autoRotate'); if (ar) ar.checked = false; }
+  S.gizmoDragging = !!e.value;
+});
+gizmo.addEventListener('objectChange', () => {
+  const tgt = S.gizmoTarget, obj = gizmo.object;
+  if (!tgt || !obj) return;
+  if (tgt.kind === 'mount') {
+    const m = findMount(tgt.id); if (!m) return;
+    m.pos = [round3(obj.position.x), round3(obj.position.y), round3(obj.position.z)];
+    m.rot = [normDeg(obj.rotation.x / MOUNT_DEG), normDeg(obj.rotation.y / MOUNT_DEG), normDeg(obj.rotation.z / MOUNT_DEG)];
+    syncMountControlInputs(m);
+    updateMountHelper();
+  } else if (tgt.kind === 'era') {
+    const p = S.placements.find(x => x.id === tgt.id); if (!p) return;
+    p.q = [obj.quaternion.x, obj.quaternion.y, obj.quaternion.z, obj.quaternion.w];
+  }
+});
 const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let ghostBrick = null;
@@ -186,20 +222,48 @@ function renderNav() {
     const kw = S.kw.trim().toLowerCase();
     const hits = sortByBr(S.vehicles.filter(v => v.name.toLowerCase().includes(kw) || v.id.toLowerCase().includes(kw)));
     nav.innerHTML = `<div class="nav-title">找到 ${hits.length} 台（按权重从低到高），点击直接查看</div>` +
-      hits.slice(0, 150).map(v => navItemHtml(v.name, `${v.countryLabel} · ${v.groupLabel} · ${v.classLabel} · 权重 ${v.br}`, 'v:' + v.id)).join('') +
+      hits.slice(0, 150).map(v => navItemHtml(v.name, `${v.countryLabel} · ${v.groupLabel} · ${v.classLabel} · 权重 ${v.br}${v.isMod ? ' · MOD ' + (v.modName || v.modId || '') : ''}`, 'v:' + v.id)).join('') +
       (hits.length > 150 ? `<div class="nav-title">仅显示前 150 台，请补充关键词</div>` : '');
     return;
   }
   const { country, group } = S.nav;
   if (!country) {
     nav.classList.remove('hidden'); vp.classList.add('hidden');
-    const counts = countBy(S.vehicles, v => v.countryLabel);
+    const baseList = S.vehicles.filter(v => !v.isMod);
+    const counts = countBy(baseList, v => v.countryLabel);
     const names = [...COUNTRY_ORDER.filter(c => counts.has(c)), ...[...counts.keys()].filter(c => !COUNTRY_ORDER.includes(c))];
+    const modCount = S.modLib.vehicles.length;
+    const modSub = modCount
+      ? `已读取 ${modCount} 台载具 · 来自 ${S.modLib.summaries.length} 个 MOD`
+      : '点击读取别人给的 MOD 文件';
     nav.innerHTML = `<div class="nav-title">第 1 步 · 选择国家</div>` +
-      names.map(c => navItemHtml(c, `${counts.get(c)} 台载具`, 'c:' + c)).join('');
+      names.map(c => navItemHtml(c, `${counts.get(c)} 台载具`, 'c:' + c)).join('') +
+      `<div class="nav-sep"><span>MOD</span></div>` +
+      navItemHtml(MOD_COUNTRY, modSub, 'mod:open');
     return;
   }
-  const inCountry = S.vehicles.filter(v => v.countryLabel === country);
+  if (country === MOD_COUNTRY) {
+    // 其他人的 MOD 载具：不再分军种，直接按权重列出来，顶部提供「读取其他 MOD」
+    nav.classList.add('hidden'); vp.classList.remove('hidden');
+    const items = sortByBr(S.modLib.vehicles);
+    $('listCount').textContent = `${MOD_COUNTRY}（${items.length}）· 权重↑`;
+    const srcLines = (S.modLib.summaries || []).map(m => `<div class="mod-src-line">已读取：${esc(m.name || m.id)}${m.version ? ' v' + esc(m.version) : ''} · ${esc(m.vehicleCount)} 台</div>`);
+    const warns = [];
+    (S.modLib.summaries || []).forEach(m => (m.warnings || []).forEach(w => warns.push(`<div class="mod-warn-line">${esc(w)}</div>`)));
+    list.innerHTML =
+      `<div class="mod-banner" data-mod-open="1"><b>＋ 读取其他 MOD…</b><span>${items.length ? '再读取一个别人给的 MOD 文件（.zip / 文件夹）' : '还没有读取 MOD，点这里输入 MOD 文件路径'}</span></div>` +
+      (srcLines.length || warns.length ? `<div class="mod-src-box">${srcLines.join('')}${warns.join('')}</div>` : '') +
+      items.map(v => `
+    <div class="v-item ${v.id === S.activeUnit ? 'active' : ''}" data-unit="${esc(v.id)}">
+      <div>
+        <div class="v-name">${esc(v.name)}</div>
+        <div class="v-sub">${esc(v.modName || v.modId || '其他 MOD')}${v.baseName ? ' · 基型 ' + esc(v.baseName) : ''} · ${esc(v.classLabel)}</div>
+      </div>
+      <div class="v-badges"><span class="badge br">BR ${esc(v.br)}</span><span class="badge">R${esc(v.rank)}</span></div>
+    </div>`).join('');
+    return;
+  }
+  const inCountry = S.vehicles.filter(v => !v.isMod && v.countryLabel === country);
   if (!group) {
     nav.classList.remove('hidden'); vp.classList.add('hidden');
     const counts = countBy(inCountry, v => v.group);
@@ -229,13 +293,19 @@ $('navPanel').addEventListener('click', (e) => {
   const item = e.target.closest('.nav-item');
   if (!item) return;
   const act = item.dataset.act || '';
-  if (act.startsWith('v:')) {
+  if (act === 'mod:open') {
+    // 已读过 MOD：点「其他载具」先看列表，列表顶部还有「读取其他 MOD…」入口；没读过才直接弹输入框
+    if (S.modLib.vehicles.length) setNav({ country: MOD_COUNTRY, group: null });
+    else openModModal();
+  }
+  else if (act.startsWith('v:')) {
     const v = S.byId[act.slice(2)];
     if (v) selectVehicle(v, true);
   } else if (act.startsWith('c:')) setNav({ country: act.slice(2), group: null });
   else if (act.startsWith('g:')) setNav({ group: act.slice(2) });
 });
 $('vehicleList').addEventListener('click', (e) => {
+  if (e.target.closest('[data-mod-open]')) { openModModal(); return; }
   const item = e.target.closest('.v-item');
   if (!item) return;
   const v = S.byId[item.dataset.unit];
@@ -247,18 +317,25 @@ $('breadcrumb').addEventListener('click', (e) => {
   if (a.dataset.crumb === 'all') setNav({ country: null, group: null });
   else if (a.dataset.crumb === 'country') setNav({ group: null });
 });
-$('backBtn').addEventListener('click', () => setNav({ group: null }));
+$('backBtn').addEventListener('click', () => {
+  if (S.nav.country === MOD_COUNTRY) setNav({ country: null, group: null });
+  else setNav({ group: null });
+});
 $('search').addEventListener('input', (e) => { S.kw = e.target.value; renderNav(); });
 
 /* ================= 选择载具 ================= */
 function selectVehicle(v, fromSearch = false) {
-  if (fromSearch) { S.kw = ''; $('search').value = ''; S.nav = { country: v.countryLabel, group: v.group }; renderNav(); }
+  if (fromSearch) { S.kw = ''; $('search').value = ''; S.nav = { country: v.isMod ? MOD_COUNTRY : v.countryLabel, group: v.isMod ? null : v.group }; renderNav(); }
+  else if (v.isMod && S.nav.country !== MOD_COUNTRY) { S.nav = { country: MOD_COUNTRY, group: null }; renderNav(); }
   S.activeUnit = v.id;
   S.previewUnit = null;
   resetVehicleInteractions();
   S.edits = null; S.schema = null; S.exportResult = null; S.activeTab = 'basic';
   $('vName').textContent = v.name;
-  $('vMeta').textContent = `${v.countryLabel} · ${v.groupLabel} · ${v.classLabel} · 等级 ${v.rank} · 权重 ${v.br}`;
+  const modMeta = v.isMod
+    ? ` · 来自 MOD「${v.modName || v.modId || '未知'}」${v.baseName ? ' · 基型 ' + v.baseName : ''}`
+    : '';
+  $('vMeta').textContent = `${v.countryLabel} · ${v.groupLabel} · ${v.classLabel} · 等级 ${v.rank} · 权重 ${v.br}${modMeta}`;
   $('welcome').classList.add('hidden');
   renderNav();
   // 3D 与编辑层并行加载
@@ -457,6 +534,7 @@ function renderTab() {
   page.classList.remove('hidden');
   page.innerHTML = '';
   TAB_BUILDERS[S.activeTab](page, s, e);
+  syncGizmoAttachment();
 }
 $('editorTabs').addEventListener('click', (ev) => {
   const b = ev.target.closest('button[data-tab]');
@@ -846,7 +924,8 @@ function buildExport(page, s, e) {
   const hint = document.createElement('div'); hint.className = 'section-note';
   const updHint = () => {
     const v = modInp.value.trim();
-    const newUnit = `mod_${v}_${s.unit}`;
+    const srcBase = s.info && s.info.isMod ? (s.info.base || s.unit) : s.unit;
+    const newUnit = `mod_${v}_${srcBase}`;
     hint.textContent = `将生成新载具 id：${newUnit}（${newUnit.length}/48）`;
     hint.style.color = newUnit.length > 48 ? 'var(--danger)' : '';
   };
@@ -878,7 +957,8 @@ function buildExport(page, s, e) {
       const payload = { unit: s.unit, modId: e.modId, modName: e.modName ?? `${s.name} 自定义型`, version: e.version ?? '1.0.0',
         edits: { ...e, baseName: s.name, eraPlacements: S.placements.map(p => ({ ...p, scale: p.scale || S.eraScale })),
           mountedWeapons: S.mounts.map(m => ({ id: m.id, sourceUnit: m.sourceUnit, sourceName: m.sourceName, nodeName: m.nodeName,
-            label: m.label, pos: [...m.pos], rot: [...m.rot], scale: m.scale || 1 })) } };
+            label: m.label, weaponType: m.weaponType || '', weaponFile: m.weaponFile || '', weaponLabel: m.weaponLabel || '',
+            pos: [...m.pos], rot: [...m.rot], scale: m.scale || 1 })) } };
       const r = await apiPost('/api/mod/create', payload);
       S.exportResult = r;
       renderResult();
@@ -906,7 +986,7 @@ function buildExport(page, s, e) {
 }
 
 /* ================= 外车武器挂载 ================= */
-const RE_WEAPON_BARREL = /^gun_barrel$/i;
+const RE_WEAPON_BARREL = /^gun_barrel(_\d+)?$/i;
 const RE_WEAPON_GUN = /^bone_gun$/i;
 const RE_WEAPON_MG = /^(bone_mg|mg_)/i;
 const RE_WEAPON_ANY = /(gun_barrel|bone_gun|bone_mg|(^|_)mg(_|$)|machine_?gun|cannon|launcher|mortar|autocannon)/i;
@@ -1084,7 +1164,54 @@ function collectDonorWeaponParts(root) {
     if (isWeaponPrimitiveChild(o, root)) return;
     if (o.name) candidates.push(o);
   });
-  // 1) 机枪组：取最上层 bone_mg_* 节点，把它下面的枪架/枪身/枪管一起打包
+  const pivotOfMeshes = (ms) => {
+    const b = new THREE.Box3();
+    ms.forEach(m => { m.updateWorldMatrix(true, false); b.expandByObject(m); });
+    return b.isEmpty() ? null : b.getCenter(new THREE.Vector3());
+  };
+  const addMeshes = (arr, ms) => ms.forEach(m => { if (m && !used.has(m) && !arr.includes(m)) arr.push(m); });
+
+  // 1) 导弹发射架：模型里带 bone_rocket* 发射点的武器组（BMPT 的 bone_gun_01、BMP-2M 的 bone_gun_02 等）
+  // 注意：bone_rocket_* 在 GLB 里通常是没有网格的普通 Object3D，不能只从 mesh/group 候选里找
+  const rocketNodes = [];
+  root.traverse(o => { if (/^bone_rocket(_\d+)?$/i.test(o.name || '')) rocketNodes.push(o); });
+  const missileRoots = [];
+  for (const rn of rocketNodes) {
+    let node = rn.parent, best = null;
+    while (node && node !== root) {
+      const nm = node.name || '';
+      if (/^bone_gun_\d+$/i.test(nm) || /^bone_(launcher|missile|rocket)/i.test(nm) || /(?:^|_)(launcher|missile_rack|atgm)(?:_|$)/i.test(nm)) { best = node; break; }
+      node = node.parent;
+    }
+    if (!best) best = rn.parent;
+    if (best && best !== root && !missileRoots.some(x => x === best || isDescendantOf(best, x))) missileRoots.push(best);
+  }
+  for (const o of missileRoots) {
+    const groupMeshes = [];
+    const gatherMissile = (node, depth) => {
+      if (node !== o) {
+        const nn = node.name || '';
+        if (/emtr|bone_rocket|hatch|commander|spotlight|sight|ex_decor/i.test(nn)) return;
+        if (depth === 1 && /bone_mg|(^|_)mg(_|$)|gun_barrel/i.test(nn)) return;
+      }
+      if (node.isMesh && !used.has(node)) {
+        const bb = new THREE.Box3().setFromObject(node), sz = bb.getSize(new THREE.Vector3());
+        if (Math.max(sz.x, sz.y, sz.z) <= 4.5) groupMeshes.push(node);
+      }
+      for (const ch of node.children) gatherMissile(ch, depth + 1);
+    };
+    gatherMissile(o, 0);
+    if (!groupMeshes.length) continue;
+    groupMeshes.forEach(x => used.add(x));
+    const names = groupMeshes.map(x => x.name || '');
+    parts.push({
+      id: 'p' + (parts.length + 1), nodeName: o.name || 'missile_rack', label: '导弹发射架', kind: 'missile',
+      meshes: groupMeshes, tris: groupMeshes.reduce((s, x) => s + triCountOfObject(x), 0),
+      pivotWorld: pivotOfMeshes(groupMeshes), meshNames: names,
+    });
+  }
+
+  // 2) 机枪组：取最上层 bone_mg_* 节点，把它下面的枪架/枪身/枪管一起打包
   for (const o of candidates) {
     const nm = o.name || '';
     if (!RE_WEAPON_MG.test(nm)) continue;
@@ -1118,37 +1245,65 @@ function collectDonorWeaponParts(root) {
       meshes: groupMeshes, tris: groupMeshes.reduce((s, x) => s + triCountOfObject(x), 0),
     });
   }
-  // 2) 主炮炮管：节点名 gun_barrel（多材质拆出的 gun_barrel_1/_2 一并算入）
+
+  // 3) 主炮组件：炮管与炮闩/炮盾绑定为一个整体（一起提取、一起移动/旋转）
+  const barrelMs = [], mountMs = [];
+  let barrelNode = null, mountNode = null;
   for (const o of candidates) {
     const nm = o.name || '';
     if (!RE_WEAPON_BARREL.test(nm)) continue;
     const ms = ownPrimitiveMeshes(o).filter(x => !used.has(x));
     if (!ms.length) continue;
-    ms.forEach(x => used.add(x));
-    parts.push({ id: 'p' + (parts.length + 1), nodeName: nm, label: weaponPartLabel(nm, 'main_gun', [nm]), kind: 'main_gun', meshes: ms, tris: ms.reduce((s, x) => s + triCountOfObject(x), 0) });
+    addMeshes(barrelMs, ms);
+    if (!barrelNode) barrelNode = o;
   }
-  // 3) 炮盾 / 炮闩：节点名 bone_gun
   for (const o of candidates) {
     const nm = o.name || '';
     if (!RE_WEAPON_GUN.test(nm)) continue;
-    const ms = ownPrimitiveMeshes(o).filter(x => !used.has(x));
-    if (!ms.length) continue;
-    ms.forEach(x => used.add(x));
-    parts.push({ id: 'p' + (parts.length + 1), nodeName: nm, label: weaponPartLabel(nm, 'gun_mount', [nm]), kind: 'gun_mount', meshes: ms, tris: ms.reduce((s, x) => s + triCountOfObject(x), 0) });
+    if (!mountNode) mountNode = o;
+    addMeshes(mountMs, ownPrimitiveMeshes(o).filter(x => !used.has(x)));
+    for (const ch of o.children) {
+      if (/^gun_mask(_\d+)?$/i.test(ch.name || '')) addMeshes(mountMs, ownPrimitiveMeshes(ch).filter(x => !used.has(x)));
+    }
   }
-  // 4) 兜底：其它武器命名的节点（跳过已被机枪组/主炮吸收的子网格）
+  if (!mountMs.length) {
+    for (const o of candidates) {
+      if (!/^gun_mask(_\d+)?$/i.test(o.name || '')) continue;
+      const ms = ownPrimitiveMeshes(o).filter(x => !used.has(x));
+      if (ms.length) { addMeshes(mountMs, ms); if (!mountNode) mountNode = o; }
+    }
+  }
+  const allMainMs = [...barrelMs, ...mountMs];
+  if (allMainMs.length) {
+    allMainMs.forEach(x => used.add(x));
+    const hasBarrel = barrelMs.length > 0, hasMount = mountMs.length > 0;
+    const label = hasBarrel && hasMount ? '主炮组件（炮管 + 炮闩/炮盾）' : hasBarrel ? '主炮炮管' : '炮闩 / 炮盾组件';
+    parts.push({
+      id: 'p' + (parts.length + 1), nodeName: mountNode?.name || barrelNode?.name || 'gun_barrel', label, kind: 'main_gun',
+      meshes: allMainMs, tris: allMainMs.reduce((s, x) => s + triCountOfObject(x), 0),
+      pivotWorld: pivotOfMeshes(hasMount ? mountMs : allMainMs),
+    });
+  }
+
+  // 4) 兜底：其它武器命名的节点（跳过已被导弹/机枪/主炮吸收的子网格）
   for (const o of candidates) {
     const nm = o.name || '';
     if (!RE_WEAPON_ANY.test(nm)) continue;
+    if (/^bone_rocket/i.test(nm)) continue;
     const ms = ownPrimitiveMeshes(o).filter(x => !used.has(x));
     if (!ms.length) continue;
     ms.forEach(x => used.add(x));
     parts.push({ id: 'p' + (parts.length + 1), nodeName: nm, label: weaponPartLabel(nm, 'other', [nm]), kind: 'other', meshes: ms, tris: ms.reduce((s, x) => s + triCountOfObject(x), 0) });
   }
-  const order = { main_gun: 0, gun_mount: 1, mg: 2, other: 3 };
+  const order = { main_gun: 0, missile: 1, mg: 2, other: 3 };
   parts.sort((a, b) => (order[a.kind] - order[b.kind]) || (b.tris - a.tris));
   parts.forEach((p, i) => { p.id = 'p' + (i + 1); });
   return parts;
+}
+function isDescendantOf(node, ancestor) {
+  let cur = node;
+  while (cur) { if (cur === ancestor) return true; cur = cur.parent; }
+  return false;
 }
 
 function removeDonor(force = false, bumpToken = true) {
@@ -1160,7 +1315,7 @@ function removeDonor(force = false, bumpToken = true) {
     disposeObjTree(S.donor.root, !keepTextures);
   }
   disposeLabelSprite(S.donorLabel); S.donorLabel = null;
-  S.donor.root = null; S.donor.box = null; S.donor.baseBox = null; S.donor.basePos = null; S.donor.parts = [];
+  S.donor.root = null; S.donor.box = null; S.donor.baseBox = null; S.donor.basePos = null; S.donor.parts = []; S.donor.weapons = [];
   S.donor.unit = null; S.donor.name = ''; S.donor.meta = null; S.donor.error = null; S.donor.loading = false;
   S.donor.pick = '';
   if (!force && S.modelRoot && S.mainBox) frameMainAndDonor();
@@ -1178,6 +1333,8 @@ async function loadDonor(unit) {
   try {
     const res = await apiPost('/api/export', { unit, force: false });
     if (!res.ok) throw new Error(res.error || '导出失败');
+    let weaponIntel = { weapons: [] };
+    try { weaponIntel = await apiGet('/api/unit_weapons?unit=' + encodeURIComponent(unit)); } catch (_) {}
     const gltf = await new GLTFLoader().loadAsync(res.url + '?t=' + Date.now());
     if (token !== S.donor.token || S.activeUnit !== mainUnit) return;
     removeDonor(true, false);
@@ -1198,7 +1355,19 @@ async function loadDonor(unit) {
     S.donor.basePos = root.position.clone();
     S.donor.baseBox = b0.clone().translate(root.position);
     positionDonorBesideMain();
+    S.donor.weapons = (weaponIntel && weaponIntel.weapons) || [];
     S.donor.parts = collectDonorWeaponParts(root);
+    const mw = S.donor.weapons.filter(w => w.isMissile && (w.shells || []).length);
+    for (const p of S.donor.parts) {
+      if (p.kind !== 'missile') continue;
+      if (mw.length) {
+        const w = mw[0];
+        p.weaponFile = w.file; p.weaponLabel = missileWeaponLabel(w);
+        p.weaponBullets = Number(w.bullets) || (w.shells || []).length || 0;
+        p.missileShells = w.shells || [];
+        p.label = `导弹发射架（${p.weaponLabel}）`;
+      }
+    }
     setDonorLabel();
     frameMainAndDonor();
     S.donor.loading = false;
@@ -1256,7 +1425,7 @@ function extractDonorPart(part) {
   }
   vis.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(vis);
-  const c = box.getCenter(new THREE.Vector3());
+  const c = (part.pivotWorld && part.pivotWorld.isVector3) ? part.pivotWorld.clone() : box.getCenter(new THREE.Vector3());
   for (const ch of [...vis.children]) ch.position.sub(c);
   vis.updateMatrixWorld(true);
   return { obj: vis, worldCenter: c };
@@ -1269,20 +1438,39 @@ function mainAnchorForPart(part) {
     return b.isEmpty() ? null : b.getCenter(new THREE.Vector3());
   };
   if (root) {
-    for (const nm of [part.nodeName, ...part.meshes.map(m => m.name || '')]) {
-      if (!nm) continue;
-      const c = centerOf(root.getObjectByName(nm));
-      if (c) return c;
-    }
     if (part.kind === 'main_gun') {
-      const c = centerOf(root.getObjectByName('gun_barrel')) || centerOf(root.getObjectByName('bone_gun'));
+      // 主炮组件以炮闩/炮盾中心为安装基准点，炮管与炮闩一起对到主坦克炮根
+      const g = root.getObjectByName('bone_gun');
+      const ms = [];
+      if (g) {
+        ownPrimitiveMeshes(g).forEach(m => ms.push(m));
+        for (const ch of g.children) if (/^gun_mask(_\d+)?$/i.test(ch.name || '')) ownPrimitiveMeshes(ch).forEach(m => ms.push(m));
+      }
+      if (ms.length) {
+        const b = new THREE.Box3(); ms.forEach(m => b.expandByObject(m));
+        if (!b.isEmpty()) return b.getCenter(new THREE.Vector3());
+      }
+      let bm = null; root.traverse(o => { if (!bm && o.isMesh && RE_WEAPON_BARREL.test(o.name || '')) bm = o; });
+      const c = centerOf(bm) || centerOf(g);
       if (c) return c;
     }
-    if (part.kind === 'gun_mount') {
-      const c = centerOf(root.getObjectByName('bone_gun')) || centerOf(root.getObjectByName('gun_barrel'));
-      if (c) return c;
-    }
-    if (part.kind === 'mg') {
+    if (part.kind === 'missile') {
+      let turret = null;
+      root.traverse(o => { if (!turret && /^bone_turret$/i.test(o.name || '')) turret = o; });
+      if (turret) {
+        // 炮塔外部常挂着天线/旗杆等离群网格，只用炮塔本体网格算顶面，避免导弹架被放到半空
+        const tms = ownPrimitiveMeshes(turret);
+        let b = new THREE.Box3();
+        if (tms.length) tms.forEach(m => b.expandByObject(m));
+        if (b.isEmpty()) b.setFromObject(turret);
+        if (!b.isEmpty()) {
+          const capY = (S.mainBox && !S.mainBox.isEmpty()) ? S.mainBox.max.y : b.max.y;
+          const c = b.getCenter(new THREE.Vector3());
+          c.y = Math.min(b.max.y, capY) + 0.08;
+          return c;
+        }
+      }
+    } else if (part.kind === 'mg') {
       const joined = part.meshes.map(m => m.name || '').join(' ').toLowerCase();
       const keys = [];
       if (joined.includes('twin') || joined.includes('coax')) keys.push('twin', 'coax');
@@ -1295,6 +1483,12 @@ function mainAnchorForPart(part) {
       }
       const c = centerOf(found);
       if (c) { c.y += 0.12; return c; }
+    } else {
+      for (const nm of [part.nodeName, ...part.meshes.map(m => m.name || '')]) {
+        if (!nm) continue;
+        const c = centerOf(root.getObjectByName(nm));
+        if (c) return c;
+      }
     }
   }
   const b = (S.mainBox && !S.mainBox.isEmpty()) ? S.mainBox : (root ? new THREE.Box3().setFromObject(root) : null);
@@ -1325,6 +1519,44 @@ function updateMountHelper() {
   }
   S.mountHelper.box.copy(new THREE.Box3().setFromObject(obj)).expandByScalar(0.05);
 }
+function syncGizmoAttachment() {
+  let target = null, obj = null, mode = 'translate';
+  const blocked = S.eraPlaceMode || S.shoot.mode || (S.mod && S.mod.entered);
+  if (!blocked && S.activeTab === 'mount' && S.selectedMountId) {
+    obj = findMountObject(S.selectedMountId);
+    if (obj) { target = { kind: 'mount', id: S.selectedMountId }; mode = S.mountGizmoMode || 'translate'; }
+  }
+  if (!blocked && S.activeTab === 'era' && S.eraRotateId) {
+    const p = S.placements.find(x => x.id === S.eraRotateId && !x.consumed);
+    const mesh = p ? findPlacementMesh(S.eraRotateId) : null;
+    if (mesh) { obj = mesh; target = { kind: 'era', id: S.eraRotateId }; mode = 'rotate'; }
+  }
+  if (!obj) {
+    if (S.gizmoTarget || gizmo.object) { gizmo.detach(); S.gizmoTarget = null; }
+    gizmoHelper.visible = false;
+    updateAimHint();
+    return;
+  }
+  S.gizmoTarget = target;
+  gizmo.setMode(mode);
+  gizmo.setSpace(mode === 'rotate' ? 'local' : 'world');
+  gizmo.attach(obj);
+  gizmoHelper.visible = true;
+  updateAimHint();
+}
+function syncMountControlInputs(m) {
+  if (!m) return;
+  const setPair = (key, val, decimals, isRot) => {
+    document.querySelectorAll(`.mount-ctl input[data-mk="${key}"]`).forEach(inp => {
+      if (inp.type === 'range') inp.value = String(Math.max(Number(inp.min), Math.min(Number(inp.max), val)));
+      else inp.value = isRot ? String(Math.round(val)) : val.toFixed(decimals);
+    });
+  };
+  for (let i = 0; i < 3; i++) {
+    setPair('pos-' + i, m.pos[i], 2, false);
+    setPair('rot-' + i, m.rot[i], 1, true);
+  }
+}
 function applyMountTransform(m) {
   const obj = findMountObject(m.id);
   if (!obj) return;
@@ -1352,6 +1584,7 @@ function deleteMount(id, rerender = true) {
   S.mounts = S.mounts.filter(m => m.id !== id);
   if (S.selectedMountId === id) S.selectedMountId = S.mounts.length ? S.mounts[S.mounts.length - 1].id : null;
   updateMountHelper();
+  if (!rerender) syncGizmoAttachment();
   if (rerender && S.activeTab === 'mount' && S.schema) renderTab();
 }
 function clearMountedWeapons() {
@@ -1366,19 +1599,25 @@ function clearMountedWeapons() {
     disposeObjTree(obj, false);
   }
   S.mounts = []; S.selectedMountId = null;
+  if (S.gizmoTarget && S.gizmoTarget.kind === 'mount') { gizmo.detach(); S.gizmoTarget = null; }
   updateMountHelper();
+  syncGizmoAttachment();
 }
-function addMountedWeapon(part) {
+function addMountedWeapon(part, dropPoint = null) {
   if (!S.donor.root || !part) return;
   let extracted;
   try { extracted = extractDonorPart(part); }
   catch (e) { S.donor.error = '提取武器模型失败：' + String(e.message || e); if (S.activeTab === 'mount') renderTab(); return; }
-  const anchor = mainAnchorForPart(part);
+  const anchor = dropPoint && dropPoint.isVector3 ? dropPoint.clone() : mainAnchorForPart(part);
   const sameCount = S.mounts.filter(m => m.sourceUnit === S.donor.unit && m.nodeName === part.nodeName).length;
-  const pos = [Number(anchor.x.toFixed(3)), Number((anchor.y + sameCount * 0.12).toFixed(3)), Number(anchor.z.toFixed(3))];
+  const pos = [Number(anchor.x.toFixed(3)), Number((anchor.y + sameCount * 0.12 + (dropPoint ? 0.04 : 0)).toFixed(3)), Number(anchor.z.toFixed(3))];
   const m = {
     id: S.nextMountId++, sourceUnit: S.donor.unit, sourceName: S.donor.name, nodeName: part.nodeName, label: part.label,
     pos, rot: [0, 0, 0], scale: 1, initPos: [...pos], initRot: [0, 0, 0],
+    weaponType: part.kind === 'missile' ? 'missile' : '',
+    weaponFile: part.weaponFile || '', weaponLabel: part.weaponLabel || '',
+    weaponBullets: part.weaponBullets || 0,
+    weaponShells: part.missileShells ? part.missileShells.map(s => ({ ...s })) : [],
   };
   extracted.obj.userData.mountId = m.id;
   extracted.obj.name = 'mounted_weapon_' + m.id;
@@ -1386,6 +1625,7 @@ function addMountedWeapon(part) {
   S.mounts.push(m); S.selectedMountId = m.id;
   applyMountTransform(m);
   if (S.activeTab === 'mount' && S.schema) renderTab();
+  else syncGizmoAttachment();
 }
 
 function buildMount(page, s, e) {
@@ -1411,7 +1651,7 @@ function buildMount(page, s, e) {
   const sel = document.createElement('select'); sel.id = 'donorSelect'; sel.className = 'donor-list'; sel.size = 5;
   const fillDonorList = () => {
     const kw = (searchInp.value || '').trim().toLowerCase();
-    const list = sortByBr(S.vehicles.filter(v => v.id !== S.activeUnit && (!kw || v.name.toLowerCase().includes(kw) || v.id.toLowerCase().includes(kw))));
+    const list = sortByBr(S.vehicles.filter(v => !v.isMod && v.id !== S.activeUnit && (!kw || v.name.toLowerCase().includes(kw) || v.id.toLowerCase().includes(kw))));
     const shown = list.slice(0, 100);
     sel.innerHTML = shown.length
       ? shown.map(v => `<option value="${esc(v.id)}">${esc(v.name)} · ${esc(v.countryLabel)} · ${esc(v.groupLabel)} · BR ${esc(v.br)}</option>`).join('')
@@ -1447,18 +1687,25 @@ function buildMount(page, s, e) {
     const n = document.createElement('div'); n.className = 'section-note'; n.textContent = '正在读取供体模型…'; secParts.append(n);
   } else if (!d.parts.length) {
     const n = document.createElement('div'); n.className = 'section-note';
-    n.textContent = '未在这个供体模型中识别到武器网格（当前支持 gun_barrel / bone_gun / bone_mg_* 等游戏节点命名）。';
+    n.textContent = '未在这个供体模型中识别到武器网格（当前支持 gun_barrel / bone_gun / bone_mg_* / bone_rocket 导弹架等游戏节点命名）。';
     secParts.append(n);
   } else {
     const hint = document.createElement('div'); hint.className = 'section-note';
-    hint.textContent = `从 ${d.name} 选中一个武器组件，点击“安装”克隆到主坦克；下方可实时调位置与旋转。`;
+    hint.textContent = `从 ${d.name} 选中武器组件：点击“安装”或在视口里把它直接拖到主坦克表面；安装后用 3D 视口的红(X)/绿(Y)/蓝(Z) 三轴手柄鼠标拖动调整位置或旋转，也可继续用下方滑杆微调。`;
     const list = document.createElement('div'); list.className = 'part-list';
-    list.innerHTML = d.parts.map(p => `<div class="part-item"><div><div class="pn">${esc(p.label)}</div><div class="ps">${esc(p.nodeName)} · ${Math.round(p.tris).toLocaleString()} 三角面</div></div><button class="btn small primary" data-install="${p.id}">安装</button></div>`).join('');
+    list.innerHTML = d.parts.map(p => `<div class="part-item" draggable="true" data-part="${p.id}" title="拖到视口里的主坦克上，或点击安装"><div><div class="pn">${esc(p.label)}${p.kind === 'missile' ? ` <span class="chip">导弹 ×${esc(p.weaponBullets || (p.missileShells || []).length || '?')}</span>` : ''}</div><div class="ps">${esc(p.nodeName)} · ${Math.round(p.tris).toLocaleString()} 三角面${p.weaponFile ? ' · ' + esc(p.weaponFile) : ''}</div></div><button class="btn small primary" data-install="${p.id}">安装</button></div>`).join('');
     list.addEventListener('click', ev => {
       const btn = ev.target.closest('[data-install]');
       if (!btn) return;
       const part = d.parts.find(x => x.id === btn.dataset.install);
       if (part) addMountedWeapon(part);
+    });
+    list.addEventListener('dragstart', ev => {
+      const row = ev.target.closest('.part-item[data-part]');
+      if (!row) return;
+      ev.dataTransfer.effectAllowed = 'copy';
+      ev.dataTransfer.setData('application/x-wt-part', row.dataset.part);
+      ev.dataTransfer.setData('text/plain', row.dataset.part);
     });
     secParts.append(hint, list);
   }
@@ -1474,7 +1721,7 @@ function buildMount(page, s, e) {
   } else {
     const list = document.createElement('div'); list.className = 'mount-list';
     list.innerHTML = S.mounts.map(m => `<div class="mount-item ${m.id === S.selectedMountId ? 'active' : ''}" data-mount="${m.id}">
-      <div><div class="pn">${esc(m.label)}</div><div class="ps">来自 ${esc(m.sourceName)} · ${esc(m.nodeName)}</div></div>
+      <div><div class="pn">${esc(m.label)}${m.weaponType === 'missile' ? ' <span class="chip">导弹</span>' : ''}</div><div class="ps">来自 ${esc(m.sourceName)} · ${esc(m.nodeName)}${m.weaponType === 'missile' && m.weaponFile ? ` · 可模拟发射 (${esc(m.weaponFile)})` : ''}</div></div>
       <button class="rm" data-del="${m.id}" title="删除">×</button></div>`).join('');
     list.addEventListener('click', ev => {
       const del = ev.target.closest('[data-del]');
@@ -1490,13 +1737,23 @@ function buildMount(page, s, e) {
     const selected = findMount(S.selectedMountId);
     if (selected) {
       const ctl = document.createElement('div'); ctl.className = 'mount-ctl';
-      ctl.innerHTML = '<div class="mount-ctl-title">调整位置与方向 <span class="chip">实时预览</span></div>';
-      const mkXyzRow = (label, value, min, max, step, onChange) => {
+      ctl.innerHTML = `<div class="mount-ctl-title">3D 三轴鼠标拖动 <span class="chip">红 X · 绿 Y · 蓝 Z</span></div>`;
+      const modeRow = document.createElement('div'); modeRow.className = 'btn-row gizmo-mode-row';
+      const bMove = document.createElement('button'); bMove.className = 'btn small' + (S.mountGizmoMode === 'translate' ? ' active-mode' : ' ghost');
+      bMove.textContent = '移动（三轴箭头）';
+      bMove.addEventListener('click', () => { S.mountGizmoMode = 'translate'; renderTab(); });
+      const bRot = document.createElement('button'); bRot.className = 'btn small' + (S.mountGizmoMode === 'rotate' ? ' active-mode' : ' ghost');
+      bRot.textContent = '旋转（三轴圆环）';
+      bRot.addEventListener('click', () => { S.mountGizmoMode = 'rotate'; renderTab(); });
+      modeRow.append(bMove, bRot); ctl.append(modeRow);
+      const mkXyzRow = (label, value, min, max, step, mk, onChange) => {
         const row = document.createElement('div'); row.className = 'mount-xyz';
         const lb = document.createElement('label'); lb.textContent = label;
         const rng = document.createElement('input'); rng.type = 'range'; rng.min = min; rng.max = max; rng.step = step;
+        rng.dataset.mk = mk;
         rng.value = Math.max(min, Math.min(max, Number(value) || 0));
         const num = document.createElement('input'); num.type = 'number'; num.step = step;
+        num.dataset.mk = mk;
         num.value = step >= 1 ? String(Math.round(Number(value) || 0)) : Number(value || 0).toFixed(2);
         rng.addEventListener('input', () => {
           const v = Number(rng.value);
@@ -1513,10 +1770,10 @@ function buildMount(page, s, e) {
         return row;
       };
       ['X（前后）', 'Y（上下）', 'Z（左右）'].forEach((lab, i) => {
-        ctl.append(mkXyzRow('位置 ' + lab, selected.pos[i], -12, 12, 0.02, v => { selected.pos[i] = v; applyMountTransform(selected); }));
+        ctl.append(mkXyzRow('位置 ' + lab, selected.pos[i], -12, 12, 0.02, 'pos-' + i, v => { selected.pos[i] = v; applyMountTransform(selected); }));
       });
       ['X（俯仰）', 'Y（偏航）', 'Z（滚转）'].forEach((lab, i) => {
-        ctl.append(mkXyzRow('旋转 ' + lab, selected.rot[i], -180, 180, 1, v => { selected.rot[i] = v; applyMountTransform(selected); }));
+        ctl.append(mkXyzRow('旋转 ' + lab, selected.rot[i], -180, 180, 1, 'rot-' + i, v => { selected.rot[i] = v; applyMountTransform(selected); }));
       });
       const btnRow = document.createElement('div'); btnRow.className = 'btn-row'; btnRow.style.marginTop = '8px';
       const resetBtn = document.createElement('button'); resetBtn.className = 'btn ghost small'; resetBtn.textContent = '回到初始位姿';
@@ -1527,7 +1784,7 @@ function buildMount(page, s, e) {
       delBtn.addEventListener('click', () => deleteMount(selected.id));
       btnRow.append(resetBtn, zeroBtn, delBtn); ctl.append(btnRow);
       const tip = document.createElement('div'); tip.className = 'section-note';
-      tip.textContent = '坐标以主坦克中心底面为原点：X 前后（车头方向为 +）、Y 上下、Z 左右；旋转按 XYZ 顺序。先调位置把炮根/枪座对到车体上，再调旋转让炮口指向目标。';
+      tip.textContent = '在 3D 视口里直接按住红(X 前后)/绿(Y 上下)/蓝(Z 左右) 箭头拖动即可移动；切到「旋转」后按住三色圆环拖动即可旋转。坐标以主坦克中心底面为原点；下方滑杆用于精确微调，会与拖动实时同步。';
       ctl.append(tip);
       secMounts.append(ctl);
     }
@@ -1539,7 +1796,7 @@ function buildMount(page, s, e) {
   page.append(secMounts);
 
   const note = document.createElement('div'); note.className = 'section-note';
-  note.textContent = '说明：供体坦克只是并排显示用于提取真实武器网格与贴图，不会改动供体原文件。挂载姿态会写入模组 mounted_weapons.json 并在工坊内保留；游戏内实体模型/挂点暂不自动注入（与 ERA 实物贴片相同边界）。';
+  note.textContent = '说明：供体坦克只是并排显示用于提取真实武器网格与贴图，不会改动供体原文件。主炮的炮管与炮闩/炮盾作为绑定组件一起提取；导弹发射架挂载后会写入 mounted_weapons.json，并尝试在主坦克 BLK 中追加特殊武器槽以便发射导弹（沿用主炮发射点，实验性，需离线试驾验证）。游戏内实体模型/挂点仍不自动注入。';
   page.append(note);
 }
 
@@ -1787,6 +2044,8 @@ function disposeCloneMaterials(obj) {
   });
 }
 function clearEraGroup() {
+  S.eraRotateId = null;
+  if (S.gizmoTarget && S.gizmoTarget.kind === 'era') { gizmo.detach(); S.gizmoTarget = null; }
   while (eraGroup.children.length) {
     const c = eraGroup.children[0];
     eraGroup.remove(c);
@@ -1834,6 +2093,10 @@ function syncPlacementsToScene() {
 function removePlacementMesh(id) {
   const m = findPlacementMesh(id);
   if (!m) return;
+  if (S.eraRotateId === id) {
+    S.eraRotateId = null;
+    if (S.gizmoTarget && S.gizmoTarget.kind === 'era') { gizmo.detach(); S.gizmoTarget = null; }
+  }
   eraGroup.remove(m);
   disposeCloneMaterials(m);
 }
@@ -2044,7 +2307,7 @@ function buildEra(page, s, e) {
   const prof = eraProfileSummary(selTpl.class, '', selTpl.segment || '');
   sec.innerHTML = `<div class="section-title">爆炸反应装甲 ERA 装配 <span class="chip era">${S.placements.length} 块 · ${activeCount} 有效</span></div>`;
   const noteTop = document.createElement('div'); noteTop.className = 'section-note';
-  noteTop.textContent = '把游戏里的真实 ERA 砖贴到坦克表面：进入贴片模式后左键单击坦克表面放置；砖块保留原车 ERA 的实体形状与迷彩贴图，并参与「模拟射击」——命中时按本车 DamageParts 的真实 ERA 参数计算防护，起爆一次后消耗。';
+  noteTop.textContent = '把游戏里的真实 ERA 砖贴到坦克表面：进入贴片模式后左键单击坦克表面放置；砖块保留原车 ERA 的实体形状与迷彩贴图，并参与「模拟射击」——命中时按本车 DamageParts 的真实 ERA 参数计算防护，起爆一次后消耗。贴好后在 3D 视口右键任意一块 ERA，可拖动红/绿/蓝三轴圆环自由旋转（再次右键或按 Esc 退出）。';
   sec.append(noteTop);
 
   const bar = document.createElement('div'); bar.className = 'era-toolbar';
@@ -2129,13 +2392,13 @@ function buildEra(page, s, e) {
   if (S.placements.length) {
     const list = document.createElement('div'); list.className = 'era-list';
     [...S.placements].reverse().forEach(p => {
-      const item = document.createElement('div'); item.className = 'era-item' + (p.consumed ? ' consumed' : '');
+      const item = document.createElement('div'); item.className = 'era-item' + (p.consumed ? ' consumed' : '') + (p.id === S.eraRotateId ? ' active' : '');
       const tpl = eraTemplateInfo(p.templateId || p.eraClass);
       const pp = eraProfileSummary(p.eraClass, p.zone, p.segment || (tpl && tpl.segment) || '');
       const zoneTxt = ZONE_CN[p.zone] || friendlyBaseNode(p.baseNode);
       const variantTxt = p.variant || (tpl && tpl.variant) || '';
       const titleTxt = eraClassLabel(p.eraClass) + (variantTxt ? ' · ' + variantTxt : '');
-      item.innerHTML = `<div><b>#${p.id} · ${esc(titleTxt)}</b><div class="meta">贴点：${esc(zoneTxt)} · 模型：${esc((tpl && tpl.source) || p.modelSource || '真实 ERA 砖')} · 防护 ${pp.source === 'unit' ? '本车' : '同型'} 动能 +${pp.kinetic} / 化学 +${pp.cumulative} mm${p.consumed ? ' · 已被模拟射击起爆消耗' : ''}</div></div>`;
+      item.innerHTML = `<div><b>#${p.id} · ${esc(titleTxt)}</b>${p.id === S.eraRotateId ? ' <span class="chip">旋转中 · 拖动三轴圆环</span>' : ''}<div class="meta">贴点：${esc(zoneTxt)} · 模型：${esc((tpl && tpl.source) || p.modelSource || '真实 ERA 砖')} · 防护 ${pp.source === 'unit' ? '本车' : '同型'} 动能 +${pp.kinetic} / 化学 +${pp.cumulative} mm${p.consumed ? ' · 已被模拟射击起爆消耗' : ''}</div></div>`;
       const rm = document.createElement('button'); rm.className = 'rm'; rm.textContent = '删除';
       rm.addEventListener('click', () => deletePlacement(p.id));
       item.append(rm); list.append(item);
@@ -2159,6 +2422,14 @@ function prettyShellName(sh) {
        .replace(/\b3of(\d+)\b/gi, '3OF$1').replace(/\b9m(\d+)\b/gi, '9M$1')
        .replace(/\bm51b1\b/gi, 'M51B1').replace(/\bm63\b/gi, 'M63').replace(/\bm74\b/gi, 'M74');
   return n;
+}
+function missileWeaponLabel(w) {
+  const file = String((w && w.file) || '').replace(/\.blk$/i, '').replace(/^\d+(?:_\d+)?mm_/i, '');
+  const stop = /^(launcher|user|cannon|machinegun|rocket|mod|bmpt|bmp|t|90|72|80)$/i;
+  const fromFile = file.split('_').filter(x => x && !/^\d+$/.test(x) && !stop.test(x)).slice(0, 1).join(' ');
+  const raw = fromFile || (w && (w.label || (w.shells && w.shells[0] && w.shells[0].name))) || '导弹';
+  let s = String(raw).replace(/^\d+(?:_\d+)?mm_/i, '').replace(/_/g, ' ').replace(/\b9m(\d+)/gi, '9M$1').trim();
+  return s || '导弹';
 }
 function requestShells() {
   const unit = S.activeUnit;
@@ -2212,6 +2483,7 @@ function exitModes(silent = false) {
   S.shoot.mode = false;
   hideGhost();
   updateAimHint();
+  syncGizmoAttachment();
   if (had && !silent && (S.activeTab === 'era' || S.activeTab === 'shoot')) renderTab();
 }
 function updateAimHint() {
@@ -2224,6 +2496,14 @@ function updateAimHint() {
     el.classList.remove('hidden');
   } else if (S.shoot.mode) {
     el.textContent = '瞄准模式：左键点击坦克表面开火，拖动旋转视角，右键平移';
+    el.classList.remove('hidden');
+  } else if (S.activeTab === 'era' && S.eraRotateId) {
+    el.textContent = 'ERA 旋转模式：拖动红(X) / 绿(Y) / 蓝(Z) 三轴圆环自由旋转，再次右键该砖块或按 Esc 退出';
+    el.classList.remove('hidden');
+  } else if (S.activeTab === 'mount' && S.selectedMountId) {
+    el.textContent = S.mountGizmoMode === 'rotate'
+      ? '挂载旋转：拖动红(X) / 绿(Y) / 蓝(Z) 圆环旋转，右侧滑杆实时同步'
+      : '挂载移动：拖动红(X) / 绿(Y) / 蓝(Z) 箭头移动，右侧滑杆实时同步';
     el.classList.remove('hidden');
   } else {
     el.classList.add('hidden');
@@ -2254,6 +2534,7 @@ function buildShootResult(r) {
     <div class="shot-verdict">${esc(r.verdict)}</div>
     <div class="shot-summary">${esc(r.summary)}</div>
     <div class="shot-grid">
+      ${r.platformLabel ? `<div class="wide"><span class="k">发射平台</span><span class="v">${esc(r.platformLabel)}${r.platformIsMissile ? ' · 导弹模拟发射' : ''}</span></div>` : ''}
       <div><span class="k">弹药</span><span class="v">${esc(prettyShellName(r.shell))} · ${esc(r.shell.typeLabel)}</span></div>
       <div><span class="k">距离 / 着速</span><span class="v">${r.distanceM} m${r.speedImpactMps ? ` / ${r.speedImpactMps} m/s` : ''}</span></div>
       <div><span class="k">入射角</span><span class="v">${r.angleDeg}°（跳弹极限 ${r.ricochetThreshold}°）</span></div>
@@ -2272,6 +2553,25 @@ function buildShootResult(r) {
   return box;
 }
 
+function shootPlatforms() {
+  const list = [{
+    id: 'main', label: '主炮 · ' + (S.shoot.weaponFile || '主炮 BLK'), shells: S.shoot.shells || [],
+    weaponFile: null, isMissile: false, mountId: null,
+  }];
+  for (const m of S.mounts) {
+    if (m.weaponType !== 'missile' || !m.weaponShells || !m.weaponShells.length) continue;
+    list.push({
+      id: 'mount:' + m.id, label: `${m.label}${m.weaponLabel ? ' · ' + m.weaponLabel : ''}（来自 ${m.sourceName}）`,
+      shells: m.weaponShells, weaponFile: m.weaponFile || '', isMissile: true, mountId: m.id,
+      bullets: m.weaponBullets || m.weaponShells.length,
+    });
+  }
+  return list;
+}
+function currentShootPlatform() {
+  const ps = shootPlatforms();
+  return ps.find(p => p.id === S.shoot.platformId) || ps[0];
+}
 function buildShoot(page, s) {
   // 弹药读取失败 / 加载中
   if (!S.shoot.shells || S.shoot.unit !== s.unit) {
@@ -2289,20 +2589,47 @@ function buildShoot(page, s) {
     }
     return;
   }
-  const shells = S.shoot.shells;
-  if (!shells.length) {
+  const platforms = shootPlatforms();
+  if (!platforms.some(p => p.id === S.shoot.platformId)) S.shoot.platformId = 'main';
+  let plat = currentShootPlatform();
+  if (!plat || !plat.shells.length) {
     const sec = document.createElement('div'); sec.className = 'section';
     sec.innerHTML = '<div class="section-title">模拟射击</div><div class="section-note">这台载具的主炮没有解析到可用弹药。</div>';
     page.append(sec); return;
   }
+  const shells = plat.shells;
   if (!shells.some(x => x.id === S.shoot.shellId)) S.shoot.shellId = shells[0].id;
   const cur = shells.find(x => x.id === S.shoot.shellId) || shells[0];
 
+  // ---- 发射平台（主炮 / 已挂载导弹发射架） ----
+  if (platforms.length > 1) {
+    const secPlat = document.createElement('div'); secPlat.className = 'section';
+    secPlat.innerHTML = '<div class="section-title">发射平台 <span class="chip">挂载武器</span></div>';
+    const pRow = document.createElement('div'); pRow.className = 'field field-wide';
+    const pLab = document.createElement('label'); pLab.textContent = '选择开火平台';
+    const pSel = document.createElement('select'); pSel.id = 'shootPlatform';
+    pSel.innerHTML = platforms.map(p => `<option value="${esc(p.id)}">${esc(p.label)}${p.isMissile ? ` · 备弹 ${p.bullets}` : ''}</option>`).join('');
+    pSel.value = plat.id;
+    pSel.addEventListener('change', () => {
+      S.shoot.platformId = pSel.value;
+      const np = currentShootPlatform();
+      if (np && !(np.shells || []).some(x => x.id === S.shoot.shellId)) S.shoot.shellId = np.shells && np.shells.length ? np.shells[0].id : null;
+      renderTab();
+    });
+    pRow.append(pLab, pSel); secPlat.append(pRow);
+    const pNote = document.createElement('div'); pNote.className = 'section-note';
+    pNote.textContent = plat.isMissile
+      ? '已选外车挂载的导弹发射架：进入瞄准模式点击坦克表面即可模拟发射反坦克导弹，读取供体载具对应发射器 BLK 的导弹战斗部数据；导弹对贴片 ERA 同样会触发拦截计算。'
+      : '当前使用主炮开火；如已在「外车武器挂载」安装带导弹的发射架（如 BMPT 的导弹架），可在这里切换成导弹平台。';
+    secPlat.append(pNote);
+    page.append(secPlat);
+  }
+
   // ---- 弹药 & 参数 ----
   const sec1 = document.createElement('div'); sec1.className = 'section';
-  sec1.innerHTML = `<div class="section-title">选择弹药 <span class="chip">${esc(S.shoot.weaponFile || '主炮 BLK')}</span></div>`;
+  sec1.innerHTML = `<div class="section-title">选择弹药 <span class="chip">${esc(plat.weaponFile || S.shoot.weaponFile || '主炮 BLK')}</span></div>`;
   const row = document.createElement('div'); row.className = 'field field-wide';
-  const lab = document.createElement('label'); lab.textContent = '弹药（读取自主炮 BLK 的弹药块）';
+  const lab = document.createElement('label'); lab.textContent = plat.isMissile ? '导弹（读取自挂载发射架武器 BLK 的弹药块）' : '弹药（读取自主炮 BLK 的弹药块）';
   const sel = document.createElement('select');
   sel.innerHTML = shells.map(sh => `<option value="${esc(sh.id)}">${esc(prettyShellName(sh))} · ${esc(sh.typeLabel)} · 10m≈${sh.pen10Mm ?? 0} mm</option>`).join('');
   sel.value = S.shoot.shellId;
@@ -2322,7 +2649,7 @@ function buildShoot(page, s) {
   distInp.addEventListener('input', () => { S.shoot.distance = Math.max(0, Number(distInp.value) || 0); });
   distRow.append(distLab, distInp); sec1.append(distRow);
   const pills = document.createElement('div'); pills.className = 'pill-row';
-  [100, 300, 500, 1000, 2000].forEach(d => {
+  (plat.isMissile ? [300, 500, 1000, 2000, 3000, 4000] : [100, 300, 500, 1000, 2000]).forEach(d => {
     const pill = document.createElement('button'); pill.className = 'pill' + (Number(S.shoot.distance) === d ? ' active' : ''); pill.textContent = d + ' m';
     pill.addEventListener('click', () => { S.shoot.distance = d; distInp.value = d; pills.querySelectorAll('.pill').forEach(x => x.classList.remove('active')); pill.classList.add('active'); });
     pills.append(pill);
@@ -2385,6 +2712,8 @@ function updateFx(t) {
   for (let i = fxItems.length - 1; i >= 0; i--) {
     const it = fxItems[i];
     const age = (t - it.born) / it.ttl;
+    if (age < 0) { it.obj.visible = false; continue; }
+    it.obj.visible = true;
     if (age >= 1) {
       fxGroup.remove(it.obj);
       if (it.obj.geometry) it.obj.geometry.dispose();
@@ -2398,6 +2727,11 @@ function updateFx(t) {
       it.obj.material.opacity = 0.95 * (1 - age);
     } else if (it.kind === 'line') {
       it.obj.material.opacity = 0.95 * (1 - age * age);
+    } else if (it.kind === 'missile') {
+      const a = Math.min(1, Math.max(0, age));
+      it.obj.position.lerpVectors(it.from, it.to, a * a * (3 - 2 * a));
+      it.obj.material.opacity = 1 - age * 0.35;
+      it.obj.scale.setScalar(1 + a * 0.5);
     }
   }
 }
@@ -2405,43 +2739,62 @@ function showShotFx(point, normal, res) {
   const color = res.result === 'penetrate' ? 0x6df0a8 : res.result === 'stop' ? 0xffb347 : 0x7fb3ff;
   const n = normal.clone().normalize();
   const now = performance.now();
+  const isMissile = !!(res.shell && res.shell.kind === 'atgm');
   // 弹道轨迹线（从视线方向延伸到命中点）
   const dir = raycaster.ray.direction.clone();
-  const start = point.clone().addScaledVector(dir, -2.2);
+  const start = point.clone().addScaledVector(dir, isMissile ? -9 : -2.2);
   const lineGeo = new THREE.BufferGeometry().setFromPoints([start, point]);
-  const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0xffe2a8, transparent: true, opacity: 0.95, depthWrite: false }));
-  fxGroup.add(line); fxItems.push({ obj: line, born: now, ttl: 420, kind: 'line' });
+  const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: isMissile ? 0xffa64d : 0xffe2a8, transparent: true, opacity: 0.95, depthWrite: false }));
+  fxGroup.add(line); fxItems.push({ obj: line, born: now, ttl: isMissile ? 620 : 420, kind: 'line' });
+  // 导弹：发光弹体沿轨迹飞向命中点
+  if (isMissile) {
+    const missile = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10),
+      new THREE.MeshBasicMaterial({ color: 0xffd36b, transparent: true, opacity: 1, depthWrite: false }));
+    missile.position.copy(start);
+    fxGroup.add(missile); fxItems.push({ obj: missile, born: now, ttl: 400, kind: 'missile', from: start.clone(), to: point.clone() });
+  }
+  const fxBorn = isMissile ? now + 360 : now;
   // 命中光环
   const q = orientationForNormal(n, 0);
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.12, 0.21, 36),
     new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false }));
   ring.position.copy(point).addScaledVector(n, 0.02); ring.quaternion.copy(q);
-  fxGroup.add(ring); fxItems.push({ obj: ring, born: now, ttl: 780, kind: 'ring', baseScale: 0.7 });
+  fxGroup.add(ring); fxItems.push({ obj: ring, born: fxBorn, ttl: 780, kind: 'ring', baseScale: 0.7 });
   // 爆点闪光
   const flash = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10),
     new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false }));
   flash.position.copy(point).addScaledVector(n, 0.025);
-  fxGroup.add(flash); fxItems.push({ obj: flash, born: now, ttl: 280, kind: 'flash', baseScale: 0.7 });
+  fxGroup.add(flash); fxItems.push({ obj: flash, born: fxBorn, ttl: 280, kind: 'flash', baseScale: 0.7 });
+  if (isMissile) {
+    const smoke = new THREE.Mesh(new THREE.SphereGeometry(0.22, 14, 12),
+      new THREE.MeshBasicMaterial({ color: 0xff8c42, transparent: true, opacity: 0.75, depthWrite: false }));
+    smoke.position.copy(point).addScaledVector(n, 0.04);
+    fxGroup.add(smoke); fxItems.push({ obj: smoke, born: fxBorn, ttl: 720, kind: 'ring', baseScale: 0.8 });
+  }
   // ERA 触发：更大一圈橙红色爆炸环
   if (res.era && res.era.triggered) {
     const er = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.34, 36),
       new THREE.MeshBasicMaterial({ color: 0xff7a3d, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false }));
     er.position.copy(point).addScaledVector(n, 0.03); er.quaternion.copy(q);
-    fxGroup.add(er); fxItems.push({ obj: er, born: now, ttl: 980, kind: 'ring', baseScale: 0.7 });
+    fxGroup.add(er); fxItems.push({ obj: er, born: fxBorn, ttl: 980, kind: 'ring', baseScale: 0.7 });
   }
 }
 
 async function handleShootClick(ev) {
   if (S.shoot.busy || !S.modelRoot) return;
   if (!S.shoot.shellId) return;
+  const plat = currentShootPlatform();
+  if (!plat || !plat.shells || !plat.shells.length) return;
+  const shellId = plat.shells.some(x => x.id === S.shoot.shellId) ? S.shoot.shellId : plat.shells[0].id;
   setRayFromEvent(ev);
   const phHits = raycastPlacements();
   const modelHits = raycastModel();
   let hitPoint, hitNormal, payload = {
-    unit: S.activeUnit, shellId: S.shoot.shellId,
+    unit: S.activeUnit, shellId,
     distance: Number(S.shoot.distance) || 0,
     zone: S.shoot.zone || 'auto',
   };
+  if (plat.weaponFile) payload.weaponFile = plat.weaponFile;
   if (phHits.length) {
     const owner = findPlacementOwner(phHits[0].object);
     const pid = owner ? owner.userData.placementId : null;
@@ -2491,6 +2844,8 @@ async function handleShootClick(ev) {
     return;
   }
   S.shoot.result = res;
+  res.platformLabel = plat.label;
+  res.platformIsMissile = !!plat.isMissile;
   if (res.era && res.era.consumed && payload.eraSource === 'placed' && payload.placementId != null) {
     consumePlacement(payload.placementId);
   }
@@ -3152,6 +3507,51 @@ canvas.addEventListener('pointermove', (e) => {
   if (e.buttons) hideGhost(); else updateGhost(e);
 });
 canvas.addEventListener('pointerleave', () => hideGhost());
+// ERA 贴好之后：右键砖块进入三轴自由旋转（再次右键或 Esc 退出）
+canvas.addEventListener('contextmenu', (ev) => {
+  if (S.activeTab !== 'era' || S.shoot.mode || (S.mod && S.mod.entered)) return;
+  if (!S.placements.some(p => !p.consumed)) return;
+  setRayFromEvent(ev);
+  const hits = raycastPlacements().filter(h => {
+    const o = findPlacementOwner(h.object);
+    return o && o.visible;
+  });
+  if (!hits.length) {
+    if (!S.eraPlaceMode && S.eraRotateId) { ev.preventDefault(); S.eraRotateId = null; renderTab(); }
+    return;
+  }
+  ev.preventDefault();
+  const owner = findPlacementOwner(hits[0].object);
+  const pid = owner && owner.userData.placementId;
+  const p = S.placements.find(x => x.id === pid && !x.consumed);
+  if (!p) return;
+  if (S.eraPlaceMode) { S.eraPlaceMode = false; hideGhost(); }
+  S.eraRotateId = S.eraRotateId === p.id ? null : p.id;
+  renderTab();
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape') return;
+  const modalOpen = !$('modal')?.classList.contains('hidden') || !$('setupGate')?.classList.contains('hidden');
+  if (modalOpen) return;
+  if (S.activeTab === 'era' && S.eraRotateId) { ev.preventDefault(); S.eraRotateId = null; renderTab(); }
+  else if (S.activeTab === 'mount' && S.mountGizmoMode === 'rotate' && S.selectedMountId) { S.mountGizmoMode = 'translate'; renderTab(); }
+});
+// 供体武器组件可直接拖到视口里的主坦克表面安装
+canvas.addEventListener('dragover', (ev) => {
+  if (S.activeTab === 'mount' && S.donor.root) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; }
+});
+canvas.addEventListener('drop', (ev) => {
+  if (S.activeTab !== 'mount' || !S.donor.root || !S.modelRoot) return;
+  const pid = ev.dataTransfer.getData('application/x-wt-part') || ev.dataTransfer.getData('text/plain');
+  const part = S.donor.parts.find(x => x.id === pid);
+  if (!part) return;
+  ev.preventDefault();
+  setRayFromEvent(ev);
+  const hits = raycastModel();
+  const anchor = hits.length ? hits[0].point.clone() : null;
+  addMountedWeapon(part, anchor);
+  if (anchor) showShotToast({ result: 'stop', verdict: '已安装', summary: `「${part.label}」已拖放到主坦克表面，可继续用三轴手柄调整` });
+});
 
 /* ---------- 切换载具/重置时清理交互状态 ---------- */
 function resetVehicleInteractions() {
@@ -3162,6 +3562,9 @@ function resetVehicleInteractions() {
   S.shoot.unit = null; S.shoot.shells = null; S.shoot.loading = false;
   S.shoot.shellId = null; S.shoot.distance = 300; S.shoot.zone = 'auto';
   S.shoot.busy = false; S.shoot.result = null; S.shoot.error = null;
+  S.shoot.platformId = 'main'; S.shoot.weaponFile = null;
+  S.eraRotateId = null;
+  S.mountGizmoMode = 'translate';
   S.placements = []; S.nextPlacementId = 1;
   S.eraCatalog = null; S.eraCatalogLoading = null; S.eraCatalogToken = (S.eraCatalogToken || 0) + 1;
   clearMountedWeapons();
@@ -3170,6 +3573,7 @@ function resetVehicleInteractions() {
   S.mainBox = null;
   clearEraGroup(); hideGhost(); clearFx(); hideShotToast();
   updateAimHint();
+  syncGizmoAttachment();
 }
 
 /* ================= 顶栏与启动 ================= */
@@ -3276,7 +3680,86 @@ async function submitChangeGame() {
 $('modalOk').addEventListener('click', submitChangeGame);
 $('modalPath').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitChangeGame(); });
 $('modalPath').addEventListener('keydown', (e) => { if (e.key === 'Escape') $('modal').classList.add('hidden'); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('modal').classList.contains('hidden')) $('modal').classList.add('hidden'); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!$('modModal').classList.contains('hidden')) $('modModal').classList.add('hidden');
+  else if (!$('modal').classList.contains('hidden')) $('modal').classList.add('hidden');
+});
+
+/* ================= 其他人的 MOD：输入路径 → 校验 → 加入「其他载具」 ================= */
+let modBusy = false;
+function openModModal() {
+  $('modModal').classList.remove('hidden');
+  $('modErr').textContent = '';
+  $('modModalInfo').textContent = '';
+  $('modPath').value = '';
+  setTimeout(() => { try { $('modPath').focus(); } catch (_) {} }, 40);
+}
+function applyLoadedMod(res) {
+  const modId = res.mod && res.mod.id;
+  if (!modId) return;
+  // 同一 id 的 MOD 被重新读取：先移除旧条目再换新
+  const dropIds = new Set((S.modLib.vehicles || []).filter(v => v.modId === modId).map(v => v.id));
+  if (dropIds.size) {
+    S.vehicles = S.vehicles.filter(v => !dropIds.has(v.id));
+    for (const id of dropIds) delete S.byId[id];
+    S.modLib.vehicles = S.modLib.vehicles.filter(v => !dropIds.has(v.id));
+  }
+  for (const v of (res.vehicles || [])) {
+    if (S.byId[v.id]) S.vehicles = S.vehicles.filter(x => x.id !== v.id);
+    S.vehicles.push(v); S.byId[v.id] = v;
+    if (!S.modLib.vehicles.some(x => x.id === v.id)) S.modLib.vehicles.push(v);
+  }
+  S.modLib.summaries = res.mods || [];
+  if (S.activeUnit && dropIds.has(S.activeUnit) && !S.byId[S.activeUnit]) {
+    S.activeUnit = null; S.schema = null; S.edits = null;
+    $('editorBody').classList.add('hidden'); $('editorEmpty').classList.remove('hidden');
+    $('vName').textContent = '从左侧选择一台载具'; $('vMeta').textContent = '';
+  }
+}
+async function browseModPath(kind, btn) {
+  const old = btn.textContent; btn.disabled = true; $('modErr').textContent = '';
+  try {
+    const res = await apiPost(kind === 'file' ? '/api/pick_mod_file' : '/api/pick_mod_dir', {});
+    if (res.ok) {
+      const p = kind === 'file' ? res.file : res.dir;
+      if (p) $('modPath').value = p;
+    } else if (!res.cancelled) {
+      $('modErr').textContent = res.error || '没有选到路径，可以直接把路径粘贴到输入框。';
+    }
+  } catch (e) {
+    $('modErr').textContent = '打开选择框失败，请直接把 MOD 路径粘贴到输入框。';
+  } finally { btn.disabled = false; btn.textContent = old; }
+}
+async function submitModLoad() {
+  if (modBusy) return;
+  const path = $('modPath').value.trim();
+  if (!path) { $('modErr').textContent = '请填写 MOD 路径：可以点「浏览 ZIP…」或「浏览文件夹…」，也可以直接粘贴路径。'; $('modPath').focus(); return; }
+  modBusy = true;
+  const btn = $('modOk'), old = btn.textContent;
+  btn.disabled = true; btn.textContent = '检查 MOD 中…'; $('modErr').textContent = ''; $('modModalInfo').textContent = '';
+  try {
+    const res = await apiPost('/api/mod/load', { path });
+    if (!res.ok) { $('modErr').textContent = res.error || '不是有效的 MOD 文件，请检查路径。'; return; }
+    applyLoadedMod(res);
+    $('modModal').classList.add('hidden');
+    S.kw = ''; $('search').value = '';
+    S.nav = { country: MOD_COUNTRY, group: null };
+    renderNav();
+    const first = (res.vehicles || [])[0];
+    if (!S.activeUnit && first && S.byId[first.id]) selectVehicle(S.byId[first.id]);
+  } catch (e) {
+    $('modErr').textContent = '读取 MOD 失败：' + (e && e.message ? e.message : e);
+  } finally {
+    modBusy = false; btn.disabled = false; btn.textContent = old;
+  }
+}
+$('modCancel').addEventListener('click', () => $('modModal').classList.add('hidden'));
+$('modOk').addEventListener('click', submitModLoad);
+$('modBrowseFile').addEventListener('click', () => browseModPath('file', $('modBrowseFile')));
+$('modBrowseDir').addEventListener('click', () => browseModPath('dir', $('modBrowseDir')));
+$('modPath').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitModLoad(); });
+$('modPath').addEventListener('input', () => { if ($('modErr').textContent) $('modErr').textContent = ''; });
 
 async function pollLogs() {
   try {
@@ -3306,7 +3789,10 @@ async function boot() {
     renderVersionInfo(null);
     return;
   }
-  S.vehicles = r.items; S.byId = {}; r.items.forEach(v => S.byId[v.id] = v);
+  S.modLib.vehicles = r.modVehicles || [];
+  S.modLib.summaries = r.mods || [];
+  S.vehicles = (r.items || []).concat(S.modLib.vehicles);
+  S.byId = {}; S.vehicles.forEach(v => S.byId[v.id] = v);
   S.nav = { country: null, group: null }; S.kw = ''; $('search').value = '';
   renderNav();
   const wanted = new URLSearchParams(location.search).get('unit');

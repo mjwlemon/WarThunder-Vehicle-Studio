@@ -164,6 +164,24 @@
     </div>
   </div>
 
+  <div id="modModal" class="modal hidden">
+    <div class="modal-card">
+      <h2>读取其他人的 MOD 文件</h2>
+      <p>填别人给的 MOD 路径：可以是 <code>.zip</code> 压缩包、解压后的 MOD 文件夹，或里面的 <code>mod.json</code>。工坊只校验并读取，不会写入你的游戏 <code>Mod</code> 目录；读出的载具会出现在左侧「其他载具」里，模型预览和编辑层功能与原生载具一致。</p>
+      <div class="modal-row">
+        <input id="modPath" type="text" placeholder="例如 D:\Downloads\ZTZ100.zip" autocomplete="off" spellcheck="false" />
+        <button id="modBrowseFile" class="btn ghost">浏览 ZIP…</button>
+        <button id="modBrowseDir" class="btn ghost">浏览文件夹…</button>
+      </div>
+      <div id="modModalInfo" class="modal-hint"></div>
+      <div class="modal-actions">
+        <button id="modCancel" class="btn ghost">取消</button>
+        <button id="modOk" class="btn primary">检查并读取</button>
+      </div>
+      <div id="modErr" class="modal-err"></div>
+    </div>
+  </div>
+
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>
