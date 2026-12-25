@@ -134,7 +134,7 @@ WT 载具工坊是一个面向战争雷霆离线版的独立 Windows 桌面客�
   - `version_compat.py`：游戏版本探测与 `mod_loader` 字段白名单过滤。
   - `blktext.py`：文本 BLK 解析 / 修改 / 序列化。
 - `web/`：原生 ES Module 前端 + Three.js r170（PBR 预览、TransformControls 三轴手柄、组件视图与编辑界面）。
-- `docs/`：技术实现文档（`技术实现文档.md`，面向想移植类似能力的开发者）与界面预览图。
+- `docs/`：界面预览图。
 - `vendor/`：wt-asset-explorer、WOP BLK / VROMFS 解析器、中文本地化表等第三方组件（遵循各自原有许可）；源码运行时需具备 `vendor/`，仓库根目录的 `vendor.zip` 为其压缩包。
 - `build.ps1` / `WTVehicleStudio.spec`：PyInstaller 打包脚本。
 - `CHANGELOG.md`：各版本更新日志。
