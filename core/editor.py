@@ -440,11 +440,11 @@ class Editor:
                     "launcher" in low and not any(k in low for k in ("smoke", "grenade", "flare", "countermeasure", "_aps"))
                 )
                 entry = {
-                    "file": fn, "blk": blk,
-                    "trigger": (w.get("trigger") or "").strip('"'),
+                    "file": fn, "blk": blk, "trigger": (w.get("trigger") or "").strip('"'),
                     "triggerGroup": (w.get("triggerGroup") or "").strip('"'),
                     "bullets": w.get("bullets"),
                     "isMissile": bool(is_missile),
+                    "meta": self.weapon_meta(fn),
                 }
                 if is_missile:
                     try:
@@ -745,6 +745,131 @@ class Editor:
         return out
 
     # ---------------- schema ----------------
+    # ---------------- 模拟驾驶：从游戏 BLK 读取通用坦克行为参数 ----------------
+    @staticmethod
+    def _num_or(s, default):
+        try:
+            v = float(str(s).split("=")[-1].strip().strip('"'))
+            return v if v == v else default
+        except Exception:
+            return default
+
+    @staticmethod
+    def _pair_or(s, default):
+        try:
+            raw = str(s).split("=")[-1]
+            parts = [x.strip() for x in raw.split(",")]
+            return [float(parts[0]), float(parts[1])]
+        except Exception:
+            return list(default)
+
+    def sim_profile(self, unit: str) -> dict:
+        """提取“模拟驾驶”用的通用行为参数（全部来自载具 BLK 与武器 BLK）。
+
+        对应游戏内数据：
+          - VehiclePhys: maxFwdSpeed(km/h) / maxAccel / maxDecel / maxAngSpeed(°/s)
+          - commonWeapons/Weapon: emitter、flash、turret{head,gun,barrel}、speedYaw、
+            speedPitch、limits、fireConeAngle、ChainfireTime、DelayAfterShoot
+          - 武器 BLK: shotFreq、caliber、sound、sound_path、fxType
+        """
+        root = blktext.parse(self.unit_text(unit))
+        drive = {
+            "maxFwdSpeedKph": self._num_or(root.get("maxFwdSpeed"), 60.0),
+            "maxRevSpeedKph": self._num_or(root.get("maxRevSpeed"), 10.0),
+            "maxAccel": self._num_or(root.get("maxAccel"), 5.0),
+            "maxDecel": self._num_or(root.get("maxDecel"), 8.0),
+            "maxAngSpeed": self._num_or(root.get("maxAngSpeed"), 30.0),
+        }
+        weapons = []
+        cw = root.first_block("commonWeapons")
+        turret = {"head": "bone_turret", "gun": "bone_gun", "barrel": "bone_gun_barrel",
+                  "speedYaw": max(18.0, min(80.0, drive["maxAngSpeed"] or 30.0)), "speedPitch": 20.0,
+                  "yawLimits": [-180.0, 180.0], "pitchLimits": [-8.0, 20.0]}
+        if cw is not None:
+            idx = 0
+            found_primary = False
+            for w in cw.blocks("Weapon"):
+                blk = (w.get("blk") or "").strip('"')
+                fn = Path(blk).name
+                low_fn = fn.lower()
+                low_grp = grp.lower() if (grp := (w.get("triggerGroup") or "").strip('"')) else ""
+                # 烟幕弹 / 热焰弹 / 主动防护等非直射武器不参与模拟驾驶开火
+                if not fn or low_fn.startswith("dummy_") or low_grp in (
+                    "smoke", "smoke_grenade", "flare", "countermeasure", "aps", "cm"
+                ) or any(k in low_fn for k in ("smoke", "grenade", "flare", "countermeasure", "_aps")):
+                    idx += 1
+                    continue
+                meta = self.weapon_meta(fn) if fn else {}
+                trig = (w.get("trigger") or "").strip('"')
+                emitter = (w.get("emitter") or "").strip('"')
+                flash = (w.get("flash") or "").strip('"')
+                low_em = emitter.lower()
+                is_missile = any(k in low_fn for k in ("missile", "atgm", "_agm_")) or (
+                    "launcher" in low_fn and not any(k in low_fn for k in ("smoke", "grenade", "flare", "countermeasure", "_aps"))
+                )
+                if is_missile:
+                    kind = "missile"
+                elif low_grp == "machinegun" or "aa" in low_em or "aa_" in low_fn:
+                    kind = "aa"
+                elif low_grp == "coaxial" or "machinegun" in low_fn or low_fn.startswith(("7_62mm", "8mm")):
+                    kind = "coax"
+                elif any(k in low_fn for k in ("autocannon", "30mm", "2a42", "2a72")):
+                    kind = "auto"
+                else:
+                    kind = "primary"
+                tur = w.first_block("turret")
+                head = (tur.get("head") or "").strip('"') if tur else ""
+                gun = (tur.get("gun") or "").strip('"') if tur else ""
+                barrel = (tur.get("barrel") or "").strip('"') if tur else ""
+                limits = w.first_block("limits")
+                yaw_lim = self._pair_or(limits.get("yaw"), [-180, 180]) if limits else [-180, 180]
+                pitch_lim = self._pair_or(limits.get("pitch"), [-8, 20]) if limits else [-8, 20]
+                speed_yaw = self._num_or(w.get("speedYaw"), turret["speedYaw"])
+                speed_pitch = self._num_or(w.get("speedPitch"), 20.0)
+                if kind == "primary" and not found_primary:
+                    found_primary = True
+                    turret = {
+                        "head": head or turret["head"], "gun": gun or turret["gun"],
+                        "barrel": barrel or turret["barrel"],
+                        "speedYaw": max(18.0, min(90.0, speed_yaw or turret["speedYaw"])),
+                        "speedPitch": max(8.0, min(60.0, speed_pitch or 20.0)),
+                        "yawLimits": yaw_lim, "pitchLimits": pitch_lim,
+                    }
+                kind_zh = {"primary": "主炮", "auto": "机炮", "coax": "同轴机枪", "aa": "高射机枪", "missile": "导弹发射架"}.get(kind, "武器")
+                cal = meta.get("caliberMm")
+                cal_txt = ""
+                if cal:
+                    try:
+                        cal_txt = f"{float(cal):g}mm"
+                    except Exception:
+                        cal_txt = f"{cal}mm"
+                stem = re.sub(r"_\d{2,4}mm_?", "", Path(fn).stem)
+                stem = re.sub(r"^(?:\d+(?:_\d+)?mm_)?", "", stem)
+                stem = re.sub(r"_(?:user_)?(?:cannon|machinegun|launcher|gun)$", "", stem)
+                stem = stem.replace("_", " ").strip()
+                label = " · ".join([x for x in (kind_zh, cal_txt, stem) if x])
+                weapons.append({
+                    "index": idx, "file": fn, "blk": blk, "kind": kind, "label": label,
+                    "trigger": trig, "triggerGroup": grp,
+                    "emitter": emitter, "flash": flash,
+                    "head": head, "gun": gun, "barrel": barrel,
+                    "speedYaw": round(speed_yaw, 2), "speedPitch": round(speed_pitch, 2),
+                    "yawLimits": yaw_lim, "pitchLimits": pitch_lim,
+                    "fireConeAngle": self._num_or(w.get("fireConeAngle"), 1.0),
+                    "chainfireTime": self._num_or(w.get("ChainfireTime"), 0.0),
+                    "delayAfterShoot": self._num_or(w.get("DelayAfterShoot"), 0.0),
+                    "bullets": w.get("bullets"),
+                    "caliberMm": cal, "shotFreq": meta.get("shotFreq"),
+                    "sound": meta.get("sound"), "soundPath": meta.get("soundPath"),
+                    "soundInside": meta.get("soundInside"), "fxType": meta.get("fxType"),
+                    "isMissile": bool(is_missile),
+                })
+                idx += 1
+        return {
+            "ok": True, "unit": unit, "drive": drive, "turret": turret, "weapons": weapons,
+            "source": "VehiclePhys + commonWeapons/Weapon + weapons/groundModels_weapons/*.blk",
+        }
+
     def schema(self, unit: str) -> dict:
         info = None
         if self.studio is not None and hasattr(self.studio, "vehicle_info"):
@@ -844,6 +969,7 @@ class Editor:
             "model": (root.get("model") or "").strip('"'),
             "modelChoices": model_choices,
             "weaponCatalog": self.weapon_catalog_full(),
+            "sim": self.sim_profile(unit),
         }
 
     # ---------------- 生成模组 ----------------
