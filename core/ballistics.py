@@ -211,6 +211,13 @@ def parse_shells(weapon_text: str) -> list[dict]:
                 break
 
         kind = _classify(bullet_type, main_kinetic or sabot_kinetic, armor_power)
+        # 反坦克导弹的 bullet 通常不写 speed，速度写在父块的 rocket.maxSpeed / startSpeed
+        if speed is None:
+            rocket_blk = block.first_block("rocket") if block is not bullet else None
+            if rocket_blk is None:
+                rocket_blk = _first_deep(block, "rocket")
+            if rocket_blk is not None:
+                speed = _f(rocket_blk.get("maxSpeed")) or _f(rocket_blk.get("startSpeed")) or _f(rocket_blk.get("endSpeed"))
         # SAP-HE / 练习弹 / HE 里面带 demarre 的仍按动能公式
         if kind in ("sap", "practice", "he") and main_kinetic.get("demarrePenetrationK") is not None:
             kinetic_family = True
@@ -342,14 +349,19 @@ def pick_main_weapon_file(editor, unit: str) -> str:
     raise ValueError("该载具没有可用主炮")
 
 
-def get_shells(editor, unit: str) -> dict:
-    fn = pick_main_weapon_file(editor, unit)
+def _shells_from_file(editor, unit: str, fn: str) -> dict:
+    fn = Path(str(fn or "")).name
+    if not fn or not fn.lower().endswith(".blk"):
+        raise ValueError("无效的武器文件名")
     txt = editor.decode_text(f"weapons/groundModels_weapons/{fn}",
                              editor.cache_dir / "weapon_txt" / (fn + ".txt"))
     shells = parse_shells(txt)
-    # 计算 10m 处的预估穿深（用游戏速度衰减 + 对应公式）
+    # 计算 10m 处的预估穿深（用游戏速度衰减 + 对应公式；导弹按破甲战斗部固定值）
     for sh in shells:
         if sh["formula"] == "cumulative":
+            sh["pen10Mm"] = sh["pen0Mm"]
+            continue
+        if not sh.get("speedMps"):
             sh["pen10Mm"] = sh["pen0Mm"]
             continue
         v10 = _speed_at_range(sh["speedMps"] or 0, sh["cx"], sh["dragDiaM"], sh["massKg"] or 0, 10.0)
@@ -360,6 +372,16 @@ def get_shells(editor, unit: str) -> dict:
         else:
             sh["pen10Mm"] = round(demarre_pen(sh["massKg"] or 0, v10, sh["caliberMm"] or 0, sh["demarreK"]), 1)
     return {"ok": True, "unit": unit, "weaponFile": fn, "shells": shells}
+
+
+def get_shells(editor, unit: str) -> dict:
+    fn = pick_main_weapon_file(editor, unit)
+    return _shells_from_file(editor, unit, fn)
+
+
+def get_shells_file(editor, unit: str, filename: str) -> dict:
+    """读取指定武器 BLK 的弹药（用于外车挂载的导弹发射架等）。"""
+    return _shells_from_file(editor, unit, filename)
 
 
 # ---------------- 装甲段 / ERA ----------------
@@ -519,6 +541,24 @@ def _armor_zone(segments, classes, zone_key: str, kind: str):
         q = _quality(seg, kind, classes)
         return t * q
 
+    def nm(s):
+        return str(s.get("name") or "").lower()
+
+    def gp(s):
+        return str(s.get("group") or "").lower()
+
+    def pt(s):
+        return str(s.get("path") or "").lower()
+
+    def is_hull(s):
+        return not ("turret" in pt(s)) and (
+            "hull" in gp(s) or "hull" in pt(s) or "body" in nm(s) or "ufp" in nm(s)
+        )
+
+    def is_turret(s):
+        return ("turret" in gp(s) or "turret" in pt(s) or nm(s).startswith("gun_mask")
+                or "composite_armor_turret" in nm(s))
+
     def collect_by_names(names):
         return [s for s in segments if not s["isEra"] and s["group"] in ("hull", "ufp_composite_armor_steel_textolite",
                                                                          "ufp_inner_35mm_composite_armor") and s["name"] in names]
@@ -526,43 +566,77 @@ def _armor_zone(segments, classes, zone_key: str, kind: str):
     def collect_group(prefix):
         return [s for s in segments if not s["isEra"] and prefix in s["path"]]
 
+    def pick_heaviest(parts):
+        """重复的小模块（如 MOD 的 ex_armor_body_l_01..10）不累加，只取其中防护最高的一块。"""
+        if len(parts) <= 1:
+            return parts
+        mods = [p for p in parts if nm(p).startswith("ex_armor_body_") or "body_l_" in nm(p) or "body_r_" in nm(p)]
+        if mods and len(mods) == len(parts):
+            return [max(parts, key=eff)]
+        rest = [p for p in parts if p not in mods]
+        return ([max(mods, key=eff)] if mods else []) + rest
+
     if zone_key == "hull_front":
         parts = []
         parts += [s for s in segments if not s["isEra"] and s["path"].startswith("DamageParts/ufp_")]
-        parts += [s for s in segments if not s["isEra"] and s["group"] == "hull" and s["name"] == "body_front_dm"]
+        parts += [s for s in segments if not s["isEra"] and is_hull(s) and s["name"] in ("body_front_dm", "superstructure_front_dm")]
+        if not parts:
+            parts = [s for s in segments if not s["isEra"] and is_hull(s) and "composite_armor_hull" in nm(s)]
     elif zone_key == "hull_side":
-        parts = collect_by_names({"body_side_dm", "superstructure_side_dm"})
+        parts = [s for s in segments if not s["isEra"] and is_hull(s) and (
+            s["name"] in ("body_side_dm", "superstructure_side_dm")
+            or ("side" in nm(s) and ("body" in nm(s) or "superstructure" in nm(s)))
+            or nm(s).startswith("ex_armor_body_")
+            or ("side" in nm(s) and "modules" in gp(s))
+        )]
+        parts = pick_heaviest(parts)
     elif zone_key == "hull_top":
         parts = collect_by_names({"body_top_dm", "superstructure_top_dm"})
     elif zone_key == "hull_back":
         parts = collect_by_names({"body_back_dm", "superstructure_back_dm"})
     elif zone_key == "turret_front":
-        parts = [s for s in segments if not s["isEra"] and s["group"] == "turret" and s["name"] == "turret_front_dm"]
+        parts = [s for s in segments if not s["isEra"] and is_turret(s) and s["name"] == "turret_front_dm"]
         if not parts:
-            parts = [s for s in segments if not s["isEra"] and s["group"] == "turret" and "front" in s["name"]]
+            parts = [s for s in segments if not s["isEra"] and is_turret(s) and "front" in nm(s)]
+        # 复合/模块化炮塔装甲（如 ZTZ100 的 composite_armor_turret_01/02_dm）计入炮塔正面
+        comp = [s for s in segments if not s["isEra"] and "composite_armor_turret" in nm(s)]
+        if comp:
+            parts = list(parts) + comp
     elif zone_key == "turret_side":
-        parts = [s for s in segments if not s["isEra"] and s["group"] == "turret" and s["name"] == "turret_side_dm"]
+        parts = [s for s in segments if not s["isEra"] and is_turret(s) and s["name"] == "turret_side_dm"]
         if not parts:
-            parts = [s for s in segments if not s["isEra"] and s["group"] == "turret" and "side" in s["name"]]
+            parts = [s for s in segments if not s["isEra"] and is_turret(s) and "side" in nm(s)]
     elif zone_key == "turret_top":
-        parts = [s for s in segments if not s["isEra"] and s["group"] == "turret" and s["name"] == "turret_top_dm"]
+        parts = [s for s in segments if not s["isEra"] and is_turret(s) and s["name"] == "turret_top_dm"]
         if not parts:
-            parts = [s for s in segments if not s["isEra"] and s["group"] == "turret" and "top" in s["name"]]
+            parts = [s for s in segments if not s["isEra"] and is_turret(s) and "top" in nm(s)]
     elif zone_key == "turret_back":
-        parts = [s for s in segments if not s["isEra"] and s["group"] == "turret" and s["name"] == "turret_back_dm"]
+        parts = [s for s in segments if not s["isEra"] and is_turret(s) and s["name"] == "turret_back_dm"]
         if not parts:
-            parts = [s for s in segments if not s["isEra"] and s["group"] == "turret" and ("back" in s["name"] or "rear" in s["name"])]
+            parts = [s for s in segments if not s["isEra"] and is_turret(s) and ("back" in nm(s) or "rear" in nm(s))]
     elif zone_key == "gun":
-        parts = [s for s in segments if not s["isEra"] and s["group"] == "gun" and s["name"] in ("gun_barrel_dm", "gun_barrel_01_dm")]
+        parts = [s for s in segments if not s["isEra"] and s["group"] == "gun"
+                 and s["name"] in ("gun", "gun_barrel_dm", "gun_barrel_01_dm")]
     else:
         parts = []
 
     parts = [p for p in parts if (p.get("thickness") is not None and (eff(p) >= 0.5 or (p.get("fields") or {}).get("armorClass")))]
     if not parts:
-        # 回退：取全车最厚的非 ERA 段
-        cand = [s for s in segments if not s["isEra"] and (s.get("thickness") or 0) > 1 and eff(s) > 0]
-        cand.sort(key=eff, reverse=True)
-        parts = cand[:1]
+        want_turret = zone_key.startswith("turret")
+        grp = [s for s in segments if not s["isEra"] and (is_turret(s) if want_turret else is_hull(s) if zone_key != "gun" else s["group"] == "gun")
+               and (s.get("thickness") or 0) >= 20]
+        if zone_key.endswith(("_side", "_top", "_back")):
+            # 侧/顶/后部没有单独建模的非 ERA 底板时，不套用正面最厚装甲，改用同组较薄结构件/默认 20mm 结构钢估算
+            if grp:
+                parts = [min(grp, key=eff)]
+            else:
+                parts = [{"path": "DamageParts/_base", "name": "结构底板（估算）", "group": "hull",
+                          "class": "RHA_tank", "thickness": 20.0, "fields": {}, "isEra": False}]
+        else:
+            # 回退：取全车最厚的非 ERA 段
+            cand = [s for s in segments if not s["isEra"] and (s.get("thickness") or 0) > 1 and eff(s) > 0]
+            cand.sort(key=eff, reverse=True)
+            parts = cand[:1]
     total_t = sum((p.get("thickness") if p.get("thickness") is not None else 1.0) for p in parts)
     total_eff = sum(eff(p) for p in parts)
     # 主装甲类：取有效厚度最大的段
@@ -612,38 +686,64 @@ def zone_for_node(node_name: str) -> str:
     return "hull_front"
 
 
-def _find_native_era(segments, node_name: str, classes, era_presets):
+def _find_native_era(segments, node_name: str, classes, era_presets, zone: str = ""):
     n = (node_name or "").lower()
-    # ex_era_hull_01 → 找 era_hull 段
-    preferred = []
-    if "turret" in n:
-        preferred = ["era_turret", "era_turret_01_dm", "era"]
-    elif "hull" in n or "body" in n:
-        preferred = ["era_hull", "era_hull_01_dm", "era"]
+    z = (zone or "").lower()
+    if z == "gun" or z.startswith("gun_"):
+        return None
+    # ex_era_hull_01 → 找 era_hull 段；按命中区域优先匹配同方位（side/front/back/top）
+    want_turret = ("turret" in n) or z.startswith("turret")
+    want_hull = ("hull" in n or "body" in n) or z.startswith("hull")
+    part = ""
+    for key in ("side", "front", "back", "top"):
+        if key in z or key in n:
+            part = key
+            break
     cands = [s for s in segments if s["isEra"] and (s.get("class") or "").startswith("ERA")]
     if not cands:
         return None
-    # 优先选直接以 era_ 开头且路径较短的挂点总成
+
     def score(s):
         low_path = s["path"].lower()
+        nml = s["name"].lower()
+        hay = low_path + " " + nml
         sc = 0
-        if "turret" in n and "turret" in low_path:
-            sc += 5
-        if ("hull" in n or "body" in n) and ("hull" in low_path or "body" in low_path):
+        if want_turret and "turret" in hay:
+            sc += 6
+        if want_hull and ("hull" in hay or "body" in hay):
+            sc += 6
+        if part and part in hay:
             sc += 5
         if low_path.rstrip("/").endswith(("/era_hull", "/era_turret", "/era")):
-            sc += 3
-        if s["name"].lower().startswith("ex_"):
+            sc += 2
+        if nml.endswith("_01_dm") or "_01_" in nml:
+            sc += 1
+        if nml.startswith("ex_"):
             sc -= 2
         return (sc, -len(s["path"]))
+
     cands.sort(key=score, reverse=True)
-    seg = cands[0]
+    best = cands[0]
+    # 指定了方位但没有同方位 ERA 段时不用其它方位顶替；但用户直接点中名字带 era 的 ERA 节点时沿用旧逻辑
+    if part and "era" not in n:
+        best_hay = (best["path"] + " " + best["name"]).lower()
+        if part not in best_hay:
+            return None
+    seg = best
     cls = seg.get("class") or "ERA_K_I"
     return seg, cls
 
 
 def shoot(editor, unit: str, payload: dict) -> dict:
-    shells_res = get_shells(editor, unit)
+    # 外车挂载的导弹发射架：前端传入武器 BLK 名，按该武器自己的弹药块计算
+    weapon_override = str(payload.get("weaponFile") or "").strip()
+    if weapon_override:
+        try:
+            shells_res = get_shells_file(editor, unit, weapon_override)
+        except Exception:
+            shells_res = get_shells(editor, unit)
+    else:
+        shells_res = get_shells(editor, unit)
     shells = shells_res["shells"]
     sid = str(payload.get("shellId") or "").strip()
     shell = None
@@ -654,7 +754,7 @@ def shoot(editor, unit: str, payload: dict) -> dict:
     if shell is None and shells:
         shell = shells[0]
     if shell is None:
-        return {"ok": False, "error": "该载具主炮没有解析到可用弹药"}
+        return {"ok": False, "error": "所选武器没有解析到可用弹药"}
     distance = max(0.0, _f(payload.get("distance"), 100.0) or 0.0)
     angle = max(0.0, min(89.9, _f(payload.get("angleDeg"), 0.0) or 0.0))
     zone = str(payload.get("zone") or "auto").strip()
@@ -681,7 +781,14 @@ def shoot(editor, unit: str, payload: dict) -> dict:
 
     # ERA 判定：用户贴片优先于原生 ERA 节点
     era_placed = payload.get("eraSource") == "placed"
-    era_native = (not era_placed) and bool(payload.get("eraNative")) or ("era" in node_name.lower() and not era_placed)
+    era_native = (not era_placed) and (bool(payload.get("eraNative")) or "era" in node_name.lower())
+    if not era_placed and not era_native:
+        # 命中区域本身有原生 ERA 段（如 ZTZ100 的 body_01_side_dm / 玩家 MOD 的装甲命名）时自动触发
+        try:
+            if _find_native_era(segments, node_name, classes, era_presets, zone):
+                era_native = True
+        except Exception:
+            pass
     era_class = _s(payload.get("eraClass"))
     era_segment = str(payload.get("eraSegment") or "").strip()
     era_variant = str(payload.get("eraVariant") or "").strip()
@@ -701,7 +808,7 @@ def shoot(editor, unit: str, payload: dict) -> dict:
                         "kinetic": _f(info.get("kinetic"), 0.0) or 0.0,
                         "cumulative": _f(info.get("cumulative"), 0.0) or 0.0}
         else:
-            found = _find_native_era(segments, node_name, classes, era_presets)
+            found = _find_native_era(segments, node_name, classes, era_presets, zone)
             if found:
                 seg, native_cls = found
                 if era_class and era_class in DEFAULT_ERA:

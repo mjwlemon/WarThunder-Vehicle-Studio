@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -219,7 +221,15 @@ def fix_track_mesh_orientation(glb_path: Path, status=print) -> int:
         after = _node_transform_bounds(bounds, bone_node)
         yspan2 = after[4] - after[1]
         zspan2 = after[5] - after[2]
-        if yspan2 <= 0 or zspan2 > yspan2 * 1.05:
+        rotated_ok = not (yspan2 <= 0 or zspan2 > yspan2 * 1.05)
+        # 新增：Z-up 局部网格且 track 节点带明显横向偏移（例如 ZTZ100 的 track_l 在 y=+1.24），
+        # 但网格横向中心还在 0 附近 —— 说明缺了 track 节点的平移，需要挂到 track 节点下
+        t_local = bone_node.get("translation") or [0.0, 0.0, 0.0]
+        lat_axis = 1
+        c_lat = (bounds[lat_axis] + bounds[lat_axis + 3]) / 2.0
+        lateral_offset = abs(float(t_local[lat_axis]))
+        centered_missing = lateral_offset > 0.2 and abs(c_lat) < lateral_offset * 0.5
+        if not rotated_ok and not centered_missing:
             continue
         # 从原父节点 / 场景根移除，挂到 track_l / track_r 节点下
         old_parent = parent.get(mi)
@@ -293,8 +303,14 @@ class Studio:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._lib = None
+        self._local_lib = None
+        self._local_lib_checked = False
+        self._extra_libs: list[tuple[Path, object]] = []
+        self._extra_roots: set[str] = set()
         self._catalog = None
         self._editor = None
+        self._mods: dict[str, dict] = {}
+        self._mod_order: list[str] = []
         self._lock = threading.RLock()
         self._status: list[str] = []
         from .version_compat import detect_game_compat
@@ -334,6 +350,183 @@ class Studio:
             self._lib.build_index(self.status)
         return self._lib
 
+    @property
+    def local_lib(self):
+        """游戏根目录 content*/pkg_local 里的 MOD 自定义模型（如 ZTZ100 的 ztz100.grp）。
+        根目录没有本地 content 包时返回 None，不建索引、不报错。"""
+        if not self._local_lib_checked:
+            self._local_lib_checked = True
+            try:
+                has_local = False
+                for cdir in self.game_dir.glob("content*"):
+                    if not cdir.is_dir():
+                        continue
+                    for res in cdir.glob("*/res"):
+                        if res.is_dir() and next(res.rglob("*.grp"), None) is not None:
+                            has_local = True
+                            break
+                    if has_local:
+                        break
+                if has_local:
+                    from wtx.assets import AssetLibrary
+                    lib = AssetLibrary(self.game_dir, self.cache_dir)
+                    self.status("正在索引本地 MOD 模型资产（content/pkg_local）…")
+                    lib.build_index(self.status)
+                    self._local_lib = lib
+            except Exception as exc:
+                self.status(f"本地 MOD 模型资产索引失败（不影响本体模型）：{type(exc).__name__}: {exc}")
+                self._local_lib = None
+        return self._local_lib
+
+    # ---------- 外部 MOD 自带资产（如 ZTZ100 的 ow-ZTZ100_v014_assets / 资产 ZIP） ----------
+    @staticmethod
+    def _dir_has_grp(root: Path) -> bool:
+        try:
+            for c in root.glob("content*"):
+                if c.is_dir() and next(c.rglob("*.grp"), None) is not None:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    @staticmethod
+    def _zip_has_grp(zpath: Path) -> bool:
+        try:
+            with zipfile.ZipFile(zpath) as zf:
+                return any(n.lower().endswith(".grp") and "/content" in ("/" + n.lower())
+                           for n in zf.namelist())
+        except Exception:
+            return False
+
+    def _extract_mod_asset_zip(self, zpath: Path) -> Path | None:
+        """资产 ZIP 只解出 wtx 需要的 .grp 与 .dxp.bin，缓存在 cache/mod_assets 下。"""
+        import hashlib
+        tag = hashlib.sha1(str(zpath.resolve()).lower().encode("utf-8")).hexdigest()[:10]
+        dest = self.cache_dir / "mod_assets" / f"{zpath.stem}_{tag}"
+        if self._dir_has_grp(dest):
+            return dest
+        dest.mkdir(parents=True, exist_ok=True)
+        n = 0
+        try:
+            with zipfile.ZipFile(zpath) as zf:
+                for info in zf.infolist():
+                    low = info.filename.replace("\\", "/").lower()
+                    if info.is_dir() or "/content" not in ("/" + low):
+                        continue
+                    if not (low.endswith(".grp") or low.endswith(".dxp.bin")):
+                        continue
+                    rel = Path(info.filename.replace("\\", "/"))
+                    if rel.is_absolute() or ".." in rel.parts:
+                        continue
+                    out = dest / rel
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info) as src, open(out, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    n += 1
+        except Exception as exc:
+            self.status(f"解压 MOD 资产包失败（{zpath.name}）：{type(exc).__name__}: {exc}")
+            return None
+        if n == 0:
+            return None
+        self.status(f"已从 {zpath.name} 解出 {n} 个模型/纹理资产文件")
+        return dest
+
+    def _add_extra_asset_root(self, root: Path):
+        try:
+            rp = root.resolve()
+        except Exception:
+            return
+        key = str(rp).lower()
+        if key in self._extra_roots:
+            return
+        self._extra_roots.add(key)
+        try:
+            if self.game_dir.resolve() == rp:
+                return
+            from wtx.assets import AssetLibrary
+            lib = AssetLibrary(rp, self.cache_dir)
+            self.status(f"正在索引 MOD 自带资产：{rp.name} …")
+            lib.build_index(self.status)
+            self._extra_libs.append((rp, lib))
+            self.status(f"MOD 自带资产就绪：{rp.name}（{len(lib.name_index)} 个模型名）")
+        except Exception as exc:
+            self.status(f"MOD 自带资产索引失败（{rp.name}，不影响回退基型模型）：{type(exc).__name__}: {exc}")
+
+    def _register_mod_assets(self, mod: dict):
+        """读取外部 MOD 后，自动查找同目录下随包提供的资产文件夹或资产 ZIP（*.grp / *.dxp.bin）。"""
+        try:
+            raw = str(mod.get("path") or "")
+            if not raw:
+                return
+            src = Path(raw)
+            parents: list[Path] = []
+            if src.is_dir():
+                parents.append(src)
+            if src.parent.is_dir():
+                parents.append(src.parent)
+            seen_dirs: set[str] = set()
+            for bd in parents:
+                # 同级目录、单层子目录、两层子目录里找 content*/*.grp（参考 ow-ZTZ100_v014_assets/content/...）
+                cands = [bd]
+                try:
+                    for d1 in bd.iterdir():
+                        if not d1.is_dir():
+                            continue
+                        cands.append(d1)
+                        for d2 in d1.iterdir():
+                            if d2.is_dir():
+                                cands.append(d2)
+                except Exception:
+                    pass
+                for d in cands:
+                    key = str(d.resolve()).lower() if d.exists() else str(d).lower()
+                    if key in seen_dirs:
+                        continue
+                    seen_dirs.add(key)
+                    if d.is_dir() and self._dir_has_grp(d):
+                        self._add_extra_asset_root(d)
+                # 同目录下随包附带的资产 ZIP（排除 MOD 本体 zip）
+                try:
+                    for z in bd.glob("*.zip"):
+                        if z.resolve() == src.resolve() or not self._zip_has_grp(z):
+                            continue
+                        # 同目录已解压出同名资产文件夹时直接复用，不重复解包
+                        if (bd / z.stem).is_dir() and self._dir_has_grp(bd / z.stem):
+                            continue
+                        ex = self._extract_mod_asset_zip(z)
+                        if ex is not None:
+                            self._add_extra_asset_root(ex)
+                except Exception:
+                    pass
+        except Exception as exc:
+            self.status(f"查找 MOD 自带资产时出错（不影响读取）：{type(exc).__name__}: {exc}")
+
+    def local_libs(self) -> list:
+        """所有本地资产库：游戏根 content*/pkg_local + 已读取 MOD 随包资产。"""
+        out = []
+        ll = self.local_lib
+        if ll is not None:
+            out.append(ll)
+        for _, lib in self._extra_libs:
+            if lib not in out:
+                out.append(lib)
+        return out
+
+    def _lib_for_ref(self, ref):
+        """返回 ref 所属的资产库：本体 client 资产或任一本地 MOD 资产库。"""
+        try:
+            if ref is not None and ((self.lib.game_dir / ref.grp).exists() or ref.grp in self.lib.grp_entries):
+                return self.lib
+        except Exception:
+            pass
+        for ll in self.local_libs():
+            try:
+                if ref is not None and ((ll.game_dir / ref.grp).exists() or ref.grp in ll.grp_entries):
+                    return ll
+            except Exception:
+                pass
+        return self.lib
+
     # ---------- 载具目录 ----------
     def vehicles(self) -> list[dict]:
         if self._catalog is None:
@@ -341,6 +534,70 @@ class Studio:
             raw = json.loads(p.read_text("utf-8"))
             self._catalog = self.editor.vehicle_list(raw.get("units", {}))
         return self._catalog
+
+    # ---------- 外部 MOD 载具（其他人给的文件夹 / ZIP） ----------
+    def load_mod(self, raw_path: str) -> dict:
+        """校验并读取外部 MOD；载具只登记在内存，不写入游戏 Mod 目录。"""
+        with self._lock:
+            from .mod_reader import read_mod_package
+            base_infos = {v["id"]: v for v in self.vehicles()}
+            try:
+                raw_doc = json.loads((self.game_dir / "data" / "unit-catalog.json").read_text("utf-8"))
+                raw_units = raw_doc.get("units", {}) or {}
+            except Exception as exc:
+                return {"ok": False, "error": f"读取本机游戏载具目录失败：{exc}"}
+            res = read_mod_package(raw_path, base_infos, raw_units,
+                                   editor=self.editor, decoder=self.editor.decoder)
+            if not res.get("ok"):
+                return res
+            mod = res["mod"]
+            mod_id = mod["id"]
+            old_ids = {v["id"] for v in self.editor.mod_vehicles() if v.get("modId") == mod_id}
+            self.editor.register_mod(mod, res["vehicles"], res["unitTexts"], res["weapons"])
+            new_ids = {v["id"] for v in res["vehicles"]}
+            # 同 id MOD 被重新读取：清掉旧模型缓存，避免预览沿用上一份文件
+            for uid in old_ids | new_ids:
+                safe = re.sub(r"[^a-zA-Z0-9_\-]", "_", uid)
+                stale = self.out_dir / safe
+                if stale.exists():
+                    try:
+                        shutil.rmtree(stale, ignore_errors=True)
+                    except Exception:
+                        pass
+            self._mods[mod_id] = mod
+            self._register_mod_assets(mod)
+            if mod_id not in self._mod_order:
+                self._mod_order.append(mod_id)
+            return {
+                "ok": True, "mod": mod, "vehicles": res["vehicles"],
+                "warnings": res.get("warnings") or [], "notes": res.get("notes") or [],
+                "mods": self.mod_summaries(),
+            }
+
+    def mod_vehicles(self) -> list[dict]:
+        if self._editor is None:
+            return []
+        return self._editor.mod_vehicles()
+
+    def mod_summaries(self) -> list[dict]:
+        out = []
+        for mid in self._mod_order:
+            m = self._mods.get(mid)
+            if not m:
+                continue
+            out.append({k: m.get(k) for k in ("id", "name", "version", "description", "path",
+                                               "sourceType", "vehicleCount", "warnings", "notes",
+                                               "nativeFiles")})
+        return out
+
+    def vehicle_info(self, unit: str) -> dict | None:
+        info = self.editor.mod_unit_info(unit)
+        if info is not None:
+            return info
+        for v in self.vehicles():
+            if v["id"] == unit:
+                return v
+        return None
 
     # ---------- 模型定位 ----------
     def _candidate_names(self, unit: str) -> list[str]:
@@ -352,8 +609,7 @@ class Studio:
                 break
         return c
 
-    def resolve_model(self, unit: str):
-        lib = self.lib
+    def _resolve_in_lib(self, lib, unit: str):
         for cand in self._candidate_names(unit):
             refs = [r for r in lib._models_named(cand, "候选") if r.name.lower() == cand]
             if refs:
@@ -377,12 +633,21 @@ class Studio:
                 return AssetRef(n, g, cid, "模糊匹配")
         return None
 
+    def resolve_model(self, unit: str):
+        ref = self._resolve_in_lib(self.lib, unit)
+        if ref is None:
+            for ll in self.local_libs():
+                ref = self._resolve_in_lib(ll, unit)
+                if ref is not None:
+                    break
+        return ref
+
     # ---------- 模块化组件模型（游戏 _dmg / _xray） ----------
     def base_model_name(self, unit: str) -> str | None:
         """载具 BLK 的 model 字段（如 t_80ue1_sm_maria）或回退到主模型名。"""
         try:
             txt = self.editor.unit_text(unit)
-            m = re.search(r'"model"\s*(?::\w+)?\s*=\s*"([^"]+)"', txt)
+            m = re.search(r'"?model"?\s*(?::\w+)?\s*=\s*"([^"]+)"', txt)
             if m:
                 name = m.group(1).split("/")[-1].rsplit(".", 1)[0]
                 if name:
@@ -398,22 +663,47 @@ class Studio:
         with self._lock:
             t0 = time.time()
             base = self.base_model_name(unit)
-            if not base:
+            mod_base = self.editor.mod_base(unit)
+            names = [base] if base else []
+            if mod_base and mod_base not in names:
+                names.append(mod_base)
+                b2 = self.base_model_name(mod_base)
+                if b2 and b2 not in names:
+                    names.append(b2)
+            if not names:
                 return {"ok": False, "error": f"无法定位 {unit} 的模型名"}
-            model_name = f"{base}_{kind}"
             safe = re.sub(r"[^a-zA-Z0-9_\-]", "_", unit)
             out_dir = self.out_dir / safe / "modules" / kind
+            lib = self.lib
+            model_name, ref = None, None
+            for cand in names:
+                mn = f"{cand}_{kind}"
+                refs = lib._models_named(mn, "模块模型")
+                if refs:
+                    model_name = mn
+                    refs.sort(key=lambda r: (0 if "content.hq" in r.grp.lower() else 1, len(r.grp)))
+                    ref = refs[0]
+                    break
+            if ref is None:
+                for ll in self.local_libs():
+                    for cand in names:
+                        mn = f"{cand}_{kind}"
+                        refs = ll._models_named(mn, "模块模型")
+                        if refs:
+                            lib = ll
+                            model_name = mn
+                            refs.sort(key=lambda r: (0 if "content.hq" in r.grp.lower() else 1, len(r.grp)))
+                            ref = refs[0]
+                            break
+                    if ref is not None:
+                        break
+            if ref is None:
+                return {"ok": False, "error": f"游戏资产里没有 {base}_{kind}（该载具没有 {kind} 模块模型）"}
             glb = out_dir / f"{model_name}.glb"
             url = f"/exports/{safe}/modules/{kind}/{model_name}.glb"
             if not force and glb.is_file() and glb.stat().st_size > 1000:
                 return {"ok": True, "unit": unit, "kind": kind, "url": url, "model": model_name,
                         "bytes": glb.stat().st_size, "cached": True}
-            lib = self.lib
-            refs = lib._models_named(model_name, "模块模型")
-            if not refs:
-                return {"ok": False, "error": f"游戏资产里没有 {model_name}（该载具没有 {kind} 模块模型）"}
-            refs.sort(key=lambda r: (0 if "content.hq" in r.grp.lower() else 1, len(r.grp)))
-            ref = refs[0]
             self.status(f"正在导出模块模型 {model_name} …")
             out_dir.mkdir(parents=True, exist_ok=True)
             try:
@@ -451,7 +741,7 @@ class Studio:
         if ref is None:
             raise RuntimeError(f"离线版资产库中找不到 ERA 供体模型 {unit}")
         self.status(f"正在导出 ERA 供体模型 {model}（带贴图）…")
-        produced = Path(self.lib.export_gltf(ref, src_dir, self.status, textures=True, animations=False))
+        produced = Path(self._lib_for_ref(ref).export_gltf(ref, src_dir, self.status, textures=True, animations=False))
         if produced.resolve() != glb.resolve():
             if glb.exists():
                 glb.unlink()
@@ -525,17 +815,31 @@ class Studio:
                 # 共用基型：从单位 BLK 的 model 字段取真实模型名再解析
                 try:
                     txt = self.editor.unit_text(unit)
-                    m = re.search(r'"model"\s*(?::\w+)?\s*=\s*"([^"]+)"', txt)
+                    m = re.search(r'"?model"?\s*(?::\w+)?\s*=\s*"([^"]+)"', txt)
                     if m:
                         mname = m.group(1).split("/")[-1].rsplit(".", 1)[0]
                         ref = self.resolve_model(mname) or self.resolve_model("_" + mname)
                 except Exception:
                     ref = None
             if ref is None:
+                # 外部 MOD 载具：native BLK 里若是自定义模型名或没有模型，回退到游戏本体 base 的模型
+                mod_base = self.editor.mod_base(unit)
+                if mod_base and mod_base != unit:
+                    ref = self.resolve_model(mod_base)
+                    if ref is None:
+                        try:
+                            txt = self.editor.unit_text(mod_base)
+                            m = re.search(r'"?model"?\s*(?::\w+)?\s*=\s*"([^"]+)"', txt)
+                            if m:
+                                mname = m.group(1).split("/")[-1].rsplit(".", 1)[0]
+                                ref = self.resolve_model(mname) or self.resolve_model("_" + mname)
+                        except Exception:
+                            ref = None
+            if ref is None:
                 return {"ok": False, "error": f"在离线版资产中没找到 {unit} 的模型（可能该载具共用基型模型）"}
             self.status(f"开始导出 {unit} ← {ref.name} ({ref.grp_file})")
             try:
-                produced = self.lib.export_gltf(ref, out_dir, self.status, textures=True, animations=False)
+                produced = self._lib_for_ref(ref).export_gltf(ref, out_dir, self.status, textures=True, animations=False)
             except Exception as e:
                 import traceback
                 traceback.print_exc()
