@@ -339,3 +339,47 @@ body.modules-mode.mod-a-held #viewer { cursor: cell; }
 .mod-src-line { color: #9fc0e2; }
 .mod-warn-line { color: #f2b33d; }
 .modal-hint { color: var(--muted); font-size: 11px; line-height: 1.6; margin-top: 8px; min-height: 0; }
+
+/* 模拟驾驶（导出前绑定检查） */
+.sim-steps { display: flex; flex-direction: column; gap: 5px; margin-top: 4px; }
+.sim-step { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; border: 1px solid transparent;
+  background: #0d131a; font-size: 11px; color: #9fb0c3; line-height: 1.45; transition: border-color .15s, background .15s; }
+.sim-step .sim-ico { width: 18px; height: 18px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center;
+  font-size: 10px; font-weight: 700; color: #8ea3ba; background: #18222d; border: 1px solid #2a3a4b; }
+.sim-step.active { border-color: rgba(78,161,255,.55); background: rgba(78,161,255,.09); color: #e4eefb; }
+.sim-step.active .sim-ico { color: #0b1118; background: #62b6ff; border-color: #62b6ff; }
+.sim-step.done { color: #b7e4c7; border-color: rgba(92,196,138,.28); background: rgba(92,196,138,.06); }
+.sim-step.done .sim-ico { color: #0d1a12; background: #6fd39a; border-color: #6fd39a; }
+.sim-kv { display: grid; grid-template-columns: 92px 1fr; gap: 4px 8px; font-size: 11px; line-height: 1.55; }
+.sim-kv .k { color: var(--muted); }
+.sim-kv .v { color: #dbe7f4; }
+.sim-kv .v b { color: var(--accent); }
+.sim-check-row { display: flex; align-items: center; gap: 8px; margin: 8px 0 2px; font-size: 12px; color: #cfdcea; }
+.sim-check-row input { accent-color: var(--accent); }
+.sim-report { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; font-size: 11px; line-height: 1.55; }
+.sim-report-line { padding: 5px 8px; border-radius: 7px; background: #0d131a; border-left: 2px solid #3a5068; color: #c4d3e2; }
+.sim-report-line.ok { border-left-color: #6fd39a; color: #bfe7cd; }
+.sim-report-line.warn { border-left-color: var(--accent); color: #f0d39a; }
+.sim-report-line.bad { border-left-color: #ff6b6b; color: #ffb3b3; }
+.sim-complete { margin-top: 8px; padding: 9px 10px; border-radius: 9px; border: 1px solid rgba(111,211,154,.4);
+  background: rgba(111,211,154,.08); color: #c8efd6; font-size: 11px; line-height: 1.65; }
+.sim-hud { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 18; width: min(560px, calc(100% - 36px));
+  padding: 10px 14px 10px; border-radius: 12px; border: 1px solid rgba(120,170,220,.35);
+  background: rgba(9, 14, 20, .82); backdrop-filter: blur(8px); color: #e4eef8;
+  box-shadow: 0 12px 34px rgba(0,0,0,.42); pointer-events: none; }
+.sim-hud.hidden { display: none; }
+.sim-hud-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 3px; }
+.sim-hud-badge { font-size: 10px; font-weight: 700; letter-spacing: .08em; color: #0a1118; background: var(--accent);
+  padding: 2px 8px; border-radius: 999px; }
+.sim-hud-src { font-size: 10px; color: #9fb3c8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sim-hud-title { font-size: 15px; font-weight: 700; color: #f5f1e8; margin-top: 2px; }
+.sim-hud-detail { font-size: 11px; color: #b4c6d8; line-height: 1.5; margin-top: 2px; min-height: 16px; }
+.sim-hud-bar { height: 4px; border-radius: 99px; background: rgba(255,255,255,.1); overflow: hidden; margin: 8px 0 7px; }
+.sim-hud-bar i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, #f2b33d, #ffdc82); transition: width .08s linear; }
+.sim-hud-metrics { display: flex; gap: 18px; flex-wrap: wrap; font-size: 10px; color: #8ea3ba; }
+.sim-hud-metrics b { color: #e3edf8; font-size: 11px; font-variant-numeric: tabular-nums; }
+.sim-hud-fire { color: #ffcf87; }
+@media (max-width: 900px) { .sim-hud { top: 8px; width: calc(100% - 20px); padding: 8px 10px; } .sim-hud-metrics { gap: 10px; } }
+.mod-gizmo-modes { display: inline-flex; align-items: center; gap: 4px; }
+.mod-gizmo-modes .mod-gizmo-lab { font-size: 10px; color: var(--muted); margin-right: 1px; }
+.mod-gizmo-modes .btn.small { padding: 2px 8px; font-size: 10px; }
