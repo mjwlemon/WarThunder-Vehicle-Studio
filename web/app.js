@@ -477,6 +477,8 @@ function showLoading(title, sub, autoHide = 0) {
   if (autoHide) setTimeout(() => $('loading').classList.add('hidden'), autoHide);
 }
 function disposeModel() {
+  clearArmorHighlight();
+  disposeArmorXray();
   if (!S.modelRoot) return;
   S.modelRoot.traverse(o => {
     if (o.geometry) o.geometry.dispose();
@@ -639,6 +641,7 @@ const TAB_BUILDERS = {
 function renderTab() {
   const s = S.schema, e = S.edits;
   if (!s || !e) return;
+  clearArmorHighlight();
   if (S.activeTab === 'modules') {
     if (!S.mod.entered) enterModuleView();
   } else if (S.mod.entered) {
@@ -883,6 +886,280 @@ function armorLabel(a) {
   if (segs.length > 1) return `${ARMOR_ZH[top] || top} / ${partZh(segs.slice(1).join('/'))}`;
   return ARMOR_ZH[top] || partZh(top);
 }
+/* ---------- 装甲段点击高亮 ---------- */
+const ARMOR_HL_HINT = '点击装甲段可在模型上高亮对应部位（再点一次取消）';
+function armorNorm(s) {
+  let n = String(s || '').trim().toLowerCase();
+  n = n.split('/').pop();
+  n = stripModSuffix(n).replace(/_mesh$/, '');
+  return n;
+}
+function armorInfo(a) {
+  const segs = String((a && a.path) || '').split('/').filter(Boolean);
+  return {
+    leaf: armorNorm((a && a.name) || segs[segs.length - 1] || ''),
+    parent: armorNorm(segs[1] || segs[0] || ''),
+    full: String((a && a.path) || '').toLowerCase(),
+  };
+}
+function armorCandidateKeys(a) {
+  const p = String((a && a.path) || ''), out = new Set();
+  const add = (path, name) => {
+    if (name) { const n = armorNorm(name); if (n) out.add(n); }
+    if (path) { const n = armorNorm(path.split('/').pop()); if (n) out.add(n); }
+  };
+  add(p, a && a.name);
+  for (const x of ((S.schema && S.schema.armor) || [])) {
+    if (x && x.path && x.path.startsWith(p + '/')) add(x.path, x.name);
+  }
+  return out;
+}
+function armorMeshLabel(m) { return armorNorm(modLogicalName(m)) + ' ' + armorNorm(m.name); }
+function armorMatchExact(root, keys) {
+  const out = [];
+  if (!root) return out;
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    if (keys.has(armorNorm(modLogicalName(o))) || keys.has(armorNorm(o.name))) out.push(o);
+  });
+  return out;
+}
+function armorMatchEra(root, info) {
+  const out = [];
+  if (!root) return out;
+  const txt = info.full + ' ' + info.leaf;
+  const wantTurret = /turret/.test(txt), wantHull = /hull|body/.test(txt);
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const n = armorMeshLabel(o);
+    if (!/(^|_)era(_|$)|ex_era/.test(n)) return;
+    if (wantTurret && !/turret/.test(n)) return;
+    if (wantHull && !/hull/.test(n)) return;
+    out.push(o);
+  });
+  if (!out.length && (wantTurret || wantHull)) {
+    root.traverse(o => { if (o.isMesh && /(^|_)era(_|$)|ex_era/.test(armorMeshLabel(o))) out.push(o); });
+  }
+  return out;
+}
+function armorFamilyMeshes(root, re) {
+  const out = [];
+  if (!root) return out;
+  root.traverse(o => { if (o.isMesh && re.test(armorMeshLabel(o))) out.push(o); });
+  return out;
+}
+function armorPickPrimary(root, kind) {
+  const re = kind === 'turret' ? /^(bone_turret|turret)(_\d+)?$/ : /^(@?root|hull|body|bone_body|upper_hull|lower_hull)(_\d+)?$/;
+  const out = [];
+  if (!root) return out;
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const names = [armorNorm(modLogicalName(o)), armorNorm(o.name), String(modLogicalName(o) || '').toLowerCase(), String(o.name || '').toLowerCase()];
+    if (names.some(n => re.test(n))) out.push(o);
+  });
+  return out;
+}
+function armorInternalFirst(info) {
+  const txt = info.full + ' ' + info.leaf;
+  return /breech|autoload|crew|fuel|engine|transmission|power_block|radiator|ammo|equipment|electronic|radio|composite|hull_cha|firewall/.test(txt);
+}
+function armorMatchAppFamily(root, info) {
+  const txt = info.full + ' ' + info.leaf, leaf = info.leaf;
+  let meshes = [], approx = false;
+  if (/track/.test(txt)) meshes = armorFamilyMeshes(root, /^track/);
+  else if (/decor|lantern/.test(txt)) { meshes = armorFamilyMeshes(root, /decor|lantern/); approx = true; }
+  else if (/skirt/.test(txt)) meshes = armorFamilyMeshes(root, /skirt|ex_armor_[lr]/);
+  else if (/spaced_armor/.test(txt)) { meshes = armorFamilyMeshes(root, /ex_armor|ex_skirt/); approx = true; }
+  else if (/sensor|sight|optic|panoramic/.test(txt)) { meshes = armorFamilyMeshes(root, /optic|sight|sensor|commander|gunner/); approx = true; }
+  else if (/gun_mask/.test(txt)) {
+    meshes = armorFamilyMeshes(root, /gun_mask|mask/);
+    if (!meshes.length) meshes = armorFamilyMeshes(root, /bone_gun/);
+    if (!meshes.length) meshes = armorFamilyMeshes(root, /gun_barrel/);
+    approx = true;
+  }
+  else if (/gun_barrel|(^|[\/_])gun($|[\/_])/.test(txt)) meshes = armorFamilyMeshes(root, /gun_barrel/);
+  else if (/^turret/.test(leaf) || (info.parent === 'turret' && !/hull|body/.test(leaf))) { meshes = armorPickPrimary(root, 'turret'); approx = true; }
+  else if (/body|hull|firewall|superstructure|rha/.test(txt)) { meshes = armorPickPrimary(root, 'hull'); approx = true; }
+  return { meshes, approx };
+}
+function armorMatchXrayFamily(root, info) {
+  const txt = info.full + ' ' + info.leaf;
+  if (/breech|autoload/.test(txt)) return armorFamilyMeshes(root, /breech|gun_trunnion|autoload/);
+  if (/crew/.test(txt)) return armorFamilyMeshes(root, /^(driver|commander|gunner|loader|machine_gunner)/);
+  if (/fuel/.test(txt)) return armorFamilyMeshes(root, /fuel_tank/);
+  if (/engine|transmission|power_block|radiator/.test(txt)) return armorFamilyMeshes(root, /engine|transmission|radiator|power_system/);
+  if (/ammo/.test(txt)) return armorFamilyMeshes(root, /^ammo_/);
+  if (/equipment|electronic|radio|fire_control/.test(txt)) return armorFamilyMeshes(root, /electronic_equipment|fire_control|radio/);
+  if (/firewall/.test(txt)) return armorFamilyMeshes(root, /firewall_armor/);
+  if (/hull_cha|composite/.test(txt)) return armorFamilyMeshes(root, /composite_armor_hull/);
+  if (/sensor|sight|optic|panoramic/.test(txt)) return armorFamilyMeshes(root, /optic|sensor|commander|gunner/);
+  return [];
+}
+function armorSetStatus(text, cls) {
+  const el = S.armorStatusEl;
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'armor-status' + (cls ? ' ' + cls : '');
+}
+function clearArmorHighlight() {
+  S.armorHlTok = (S.armorHlTok || 0) + 1;
+  const h = S.armorHl;
+  if (h) {
+    for (const it of (h.prev || [])) {
+      if (!it || !it.m) continue;
+      it.m.material = it.mat;
+      it.m.renderOrder = it.order;
+      if (it.hi) (Array.isArray(it.hi) ? it.hi : [it.hi]).forEach(mm => mm && mm.dispose && mm.dispose());
+      if (h.source === 'xray') it.m.visible = false;
+    }
+    if (h.helper) {
+      scene.remove(h.helper);
+      if (h.helper.geometry) h.helper.geometry.dispose();
+      if (h.helper.material) h.helper.material.dispose();
+    }
+    if (h.mat) h.mat.dispose();
+    S.armorHl = null;
+  }
+  document.querySelectorAll('.armor-row.selected').forEach(r => r.classList.remove('selected'));
+  if (S.armorStatusEl) armorSetStatus(ARMOR_HL_HINT, '');
+}
+function disposeArmorXray() {
+  S.armorXraySeq = (S.armorXraySeq || 0) + 1;
+  const ax = S.armorXray;
+  if (S.armorHl && S.armorHl.source === 'xray') clearArmorHighlight();
+  if (ax && ax.root) {
+    scene.remove(ax.root);
+    ax.root.traverse(o => {
+      if (!o.isMesh) return;
+      if (o.geometry) o.geometry.dispose();
+      const m = o.userData._armorOrigMat || o.material;
+      (Array.isArray(m) ? m : [m]).forEach(mm => mm && mm.dispose && mm.dispose());
+    });
+  }
+  S.armorXray = null;
+  S.armorXrayPending = null;
+}
+function ensureArmorXray(unit) {
+  if (S.armorXray && S.armorXray.unit === unit && S.armorXray.root) return Promise.resolve(S.armorXray.root);
+  if (S.armorXrayPending && S.armorXrayPending.unit === unit) return S.armorXrayPending.promise;
+  disposeArmorXray();
+  const seq = S.armorXraySeq;
+  const promise = (async () => {
+    try {
+      const res = await apiGet('/api/module_model?unit=' + encodeURIComponent(unit) + '&kind=xray');
+      if (!res.ok) throw new Error(res.error || '内部模块模型加载失败');
+      const gltf = await new GLTFLoader().loadAsync(res.url + '?t=' + Date.now());
+      if (S.activeUnit !== unit || seq !== S.armorXraySeq) {
+        gltf.scene.traverse(o => {
+          if (!o.isMesh) return;
+          if (o.geometry) o.geometry.dispose();
+          (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m && m.dispose && m.dispose());
+        });
+        throw new Error('载具已切换');
+      }
+      const root = gltf.scene;
+      root.traverse(o => {
+        if (!o.isMesh) return;
+        o.visible = false; o.castShadow = false; o.receiveShadow = false;
+        o.userData._armorOrigMat = o.material;
+      });
+      root.visible = true;
+      if (S.modelRoot) {
+        root.position.copy(S.modelRoot.position);
+        root.quaternion.copy(S.modelRoot.quaternion);
+        root.scale.copy(S.modelRoot.scale);
+      }
+      root.updateMatrixWorld(true);
+      scene.add(root);
+      S.armorXray = { unit, root };
+      return root;
+    } finally {
+      if (S.armorXrayPending && S.armorXrayPending.promise === promise) S.armorXrayPending = null;
+    }
+  })();
+  S.armorXrayPending = { unit, promise };
+  return promise;
+}
+function armorTintMat(orig, approx) {
+  const arr = Array.isArray(orig) ? orig : [orig];
+  const out = arr.map(o => {
+    if (!o) return o;
+    const c = o.clone();
+    if (c.emissive) { c.emissive.setHex(0xff7a12); c.emissiveIntensity = approx ? 0.45 : 0.9; }
+    else if (c.color) c.color.setHex(0xffa53a);
+    return c;
+  });
+  return Array.isArray(orig) ? out : out[0];
+}
+function armorApplyHighlight(meshes, a, token, source, approx) {
+  if (token !== S.armorHlTok) return;
+  const through = source === 'xray';
+  const mat = through ? new THREE.MeshBasicMaterial({
+    color: 0xffa53a, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+  }) : null;
+  const prev = [];
+  for (const m of meshes) {
+    if (through) {
+      prev.push({ m, mat: m.material, order: m.renderOrder });
+      m.material = mat; m.renderOrder = 1000; m.visible = true;
+    } else {
+      const hi = armorTintMat(m.material, approx);
+      prev.push({ m, mat: m.material, hi, order: m.renderOrder });
+      m.material = hi;
+    }
+  }
+  if (S.modelRoot) S.modelRoot.updateMatrixWorld(true);
+  if (source === 'xray' && S.armorXray && S.armorXray.root) S.armorXray.root.updateMatrixWorld(true);
+  const box = modUnionBox(meshes);
+  let helper = null;
+  if (!box.isEmpty()) {
+    helper = new THREE.Box3Helper(box, 0xffa53a);
+    helper.material.depthTest = false; helper.material.transparent = true; helper.material.opacity = 0.95; helper.renderOrder = 999;
+    scene.add(helper);
+  }
+  S.armorHl = { path: a.path, token, source, mat, prev, helper };
+  armorSetStatus(`已高亮：${armorLabel(a)}（${meshes.length} 个网格${approx ? ' · 近似部位' : ''}）`, 'on');
+}
+async function toggleArmorHighlight(a, row) {
+  if (!S.modelRoot) { armorSetStatus('模型尚未加载，请稍候再点…', 'warn'); return; }
+  if (S.armorHl && S.armorHl.path === a.path) { clearArmorHighlight(); return; }
+  clearArmorHighlight();
+  const token = S.armorHlTok, unit = S.activeUnit;
+  document.querySelectorAll('.armor-row.selected').forEach(r => r.classList.remove('selected'));
+  row.classList.add('selected');
+  S.armorHl = { path: a.path, token, pending: true };
+  armorSetStatus('正在定位装甲部位…', '');
+  const info = armorInfo(a), keys = armorCandidateKeys(a);
+  if (a.isEra) {
+    const m = armorMatchEra(S.modelRoot, info);
+    if (m.length) { armorApplyHighlight(m, a, token, 'main', false); return; }
+  }
+  const matched = armorMatchExact(S.modelRoot, keys);
+  if (matched.length) { armorApplyHighlight(matched, a, token, 'main', false); return; }
+  if (armorInternalFirst(info)) {
+    try {
+      const xr = await ensureArmorXray(unit);
+      if (token !== S.armorHlTok || S.activeUnit !== unit || S.activeTab !== 'armor') return;
+      let xm = armorMatchExact(xr, keys), approx = false;
+      if (!xm.length) { xm = armorMatchXrayFamily(xr, info); approx = xm.length > 0; }
+      if (xm.length) { armorApplyHighlight(xm, a, token, 'xray', approx); return; }
+    } catch (e) { if (token !== S.armorHlTok) return; }
+  }
+  const fam = armorMatchAppFamily(S.modelRoot, info);
+  if (fam.meshes.length) { armorApplyHighlight(fam.meshes, a, token, 'main', fam.approx); return; }
+  if (!armorInternalFirst(info) && /sensor|sight|optic|panoramic/.test(info.full + ' ' + info.leaf)) {
+    try {
+      const xr = await ensureArmorXray(unit);
+      if (token !== S.armorHlTok || S.activeUnit !== unit || S.activeTab !== 'armor') return;
+      let xm = armorMatchExact(xr, keys);
+      if (!xm.length) xm = armorMatchXrayFamily(xr, info);
+      if (xm.length) { armorApplyHighlight(xm, a, token, 'xray', true); return; }
+    } catch (e) { if (token !== S.armorHlTok) return; }
+  }
+  if (token !== S.armorHlTok) return;
+  armorSetStatus(`未能在模型中找到「${armorLabel(a)}」对应的独立网格（该段可能只是逻辑判定区）`, 'warn');
+}
+
 function buildArmor(page, s, e) {
   const eraRows = s.armor.filter(a => a.isEra);
   const eraSec = document.createElement('div'); eraSec.className = 'section';
@@ -913,6 +1190,8 @@ eraSec.append(note);
 
   const sec = document.createElement('div'); sec.className = 'section';
   sec.innerHTML = '<div class="section-title">基础装甲参数 <span class="chip">armorThickness / armorClass / hp</span></div>';
+  const statusEl = document.createElement('div'); statusEl.className = 'armor-status'; statusEl.textContent = ARMOR_HL_HINT;
+  S.armorStatusEl = statusEl; sec.append(statusEl);
   const head = document.createElement('div'); head.className = 'armor-head';
   head.innerHTML = '<span>装甲段</span><span>装甲类</span><span>厚度/HP</span>';
   sec.append(head);
@@ -920,6 +1199,11 @@ eraSec.append(note);
   const classOpts = s.armorClasses || [];
   rows.forEach(a => {
     const row = document.createElement('div'); row.className = 'armor-row';
+    row.title = '点击在模型上高亮该装甲段';
+    row.addEventListener('click', ev => {
+      if (ev.target && ev.target.closest && ev.target.closest('select,input,option')) return;
+      toggleArmorHighlight(a, row);
+    });
     const name = document.createElement('div'); name.className = 'an'; name.title = a.path;
     name.innerHTML = esc(armorLabel(a)) + (a.isEra ? ' <span class="chip era">ERA</span>' : '');
     const clsSel = document.createElement('select');
@@ -1070,7 +1354,7 @@ function buildExport(page, s, e) {
   const hint = document.createElement('div'); hint.className = 'section-note';
   const updHint = () => {
     const v = modInp.value.trim();
-    const srcBase = s.info && s.info.isMod ? (s.info.base || s.unit) : s.unit;
+    const srcBase = s.info && (s.info.isMod || s.info.isAutoMod) ? (s.info.base || s.unit) : s.unit;
     const newUnit = `mod_${v}_${srcBase}`;
     hint.textContent = `将生成新载具 id：${newUnit}（${newUnit.length}/48）`;
     hint.style.color = newUnit.length > 48 ? 'var(--danger)' : '';

@@ -145,8 +145,13 @@ body.editor-resizing #viewer { pointer-events: none; }
 .meta-line b { color: var(--accent); font-weight: 600; }
 .chip { display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 5px; background: #1e2834; color: #a9b8ca; margin-right: 4px; }
 .chip.era { color: #ff9d6b; background: rgba(255, 120, 60, 0.12); }
-.armor-row { display: grid; grid-template-columns: 1fr 88px 58px; gap: 5px; align-items: center; margin-bottom: 5px; }
-.armor-row .an { font-size: 11px; color: #aebdce; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.armor-row { display: grid; grid-template-columns: 1fr 88px 58px; gap: 5px; align-items: center; margin-bottom: 5px; border-radius: 6px; }
+.armor-row:hover { background: rgba(242, 179, 61, 0.07); }
+.armor-row.selected { background: rgba(242, 179, 61, 0.15); box-shadow: inset 0 0 0 1px rgba(242, 179, 61, 0.55); }
+.armor-row .an { font-size: 11px; color: #aebdce; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.armor-status { font-size: 11px; color: var(--muted); line-height: 1.6; margin-bottom: 6px; }
+.armor-status.on { color: #ffd28a; }
+.armor-status.warn { color: #ffb3b3; }
 .armor-row input, .armor-row select { width: 100%; height: 25px; border-radius: 6px; border: 1px solid var(--line); background: #0e141b; color: var(--text); padding: 0 5px; font-size: 11px; outline: none; }
 .armor-row input.dirty, .armor-row select.dirty { border-color: var(--accent); }
 .armor-head { display: grid; grid-template-columns: 1fr 88px 58px; gap: 5px; font-size: 10px; color: var(--muted); margin-bottom: 4px; padding-right: 2px; }
