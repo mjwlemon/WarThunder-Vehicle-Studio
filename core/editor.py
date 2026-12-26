@@ -17,6 +17,8 @@ from pathlib import Path
 from . import blktext
 
 APP_ROOT = Path(__file__).resolve().parents[1]
+# ERA 模型烘焙：生成 pkg_local 独立 GRP3 模型（v1.9 修正资源表布局后重新启用）。
+ENABLE_ERA_BAKE = True
 
 COUNTRY_ORDER = ["country_usa", "country_germany", "country_ussr", "country_britain", "country_japan",
                  "country_china", "country_italy", "country_france", "country_sweden", "country_israel"]
@@ -224,10 +226,7 @@ class Editor:
                 "rank": u.get("rank", 0),
                 "br": u.get("battleRating", 0),
             })
-        out.sort(key=lambda v: (COUNTRY_ORDER.index(v["country"]) if v["country"] in COUNTRY_ORDER else 99,
-                                GROUP_ORDER.index(v["group"]) if v["group"] in GROUP_ORDER else 99,
-                                float(v["br"] or 0), int(v["rank"] or 0), v["name"]))
-        return out
+        return self.sort_vehicle_list(out)
 
     # ---------------- 外部 MOD 载具注册 ----------------
     def register_mod(self, mod_meta: dict, vehicles: list[dict], unit_texts: dict[str, str],
@@ -260,7 +259,14 @@ class Editor:
         return e["info"] if e else None
 
     def mod_vehicles(self) -> list[dict]:
-        return [e["info"] for e in self._mod_units.values()]
+        # 「其他载具」只列手动读取的外部 MOD；Mod 文件夹自动读取的载具已归入国家列表。
+        return [e["info"] for e in self._mod_units.values() if not e["info"].get("isAutoMod")]
+
+    def sort_vehicle_list(self, items: list[dict]) -> list[dict]:
+        items.sort(key=lambda v: (COUNTRY_ORDER.index(v["country"]) if v["country"] in COUNTRY_ORDER else 99,
+                                  GROUP_ORDER.index(v["group"]) if v["group"] in GROUP_ORDER else 99,
+                                  float(v["br"] or 0), int(v["rank"] or 0), v["name"]))
+        return items
 
     def mod_base(self, unit: str) -> str | None:
         e = self._mod_units.get(unit)
@@ -1036,6 +1042,198 @@ class Editor:
         emit_name = emitter.strip('"')
         return f"导弹挂载：追加武器槽 {free}（special 组）→ {fn}，发射点沿用主炮 {emit_name}（实验性，需进离线试驾验证）"
 
+    # ---------------- 导出辅助：武器文件 / 弹药改装同步 ----------------
+    def weapon_text(self, filename: str) -> str:
+        fn = Path(str(filename or "")).name
+        low = fn.lower()
+        if low in self._mod_weapon_files and self._mod_weapons.get(low):
+            return self._mod_weapons[low]
+        for k, v in self._mod_weapons.items():
+            if k.lower().endswith("/" + low) and v:
+                return v
+        mod_root = self.game_dir / "Mod"
+        if mod_root.is_dir():
+            for p in mod_root.glob(f"*/native/weapons/{fn}"):
+                try:
+                    return p.read_text("utf-8")
+                except Exception:
+                    pass
+        try:
+            return self.decode_text(f"weapons/groundModels_weapons/{fn}",
+                                    self.cache_dir / "weapon_txt" / (fn + ".txt"))
+        except Exception:
+            return ""
+
+    def weapon_ref(self, filename: str) -> str:
+        """返回武器文件在当前游戏里的 BLK 引用路径（MOD 武器保留其 mod_<id> 命名空间）。"""
+        fn = Path(str(filename or "")).name
+        low = fn.lower()
+        for k in self._mod_weapons:
+            if k.lower().endswith("/" + low):
+                return k
+        for assets in self._mod_assets_by_mod.values():
+            for a in assets:
+                if Path(str(a.get("target") or "")).name.lower() == low:
+                    return a["target"]
+        return f"gameData/Weapons/groundModels_weapons/{fn}"
+
+    def weapon_bullets(self, filename: str) -> set[str]:
+        txt = self.weapon_text(filename)
+        return set(re.findall(r'"?bulletName"?\s*:\s*t\s*=\s*"([^"]+)"', txt))
+
+    def _sync_weapon_modules(self, veh: dict, root, base_unit: str, donor_units: list[str]) -> None:
+        """按 zbd100 / m1agds 的写法，把换装的弹药改装件补进 vehicles.json。
+
+        - 旧武器已经不用、且不再被保留改装件依赖的弹药/弹链包 → removeModules；
+        - 新武器需要、基型原本没有的弹药 → 从拥有该弹药的载具借入 extraModules；
+        - 来自 MOD 的自定义弹药 → 从该 MOD 的 addModifications 复制。
+        """
+        try:
+            cat = json.loads((self.game_dir / "data" / "modification-catalog.json").read_text("utf-8-sig"))
+            units = cat.get("units", {}) or {}
+        except Exception:
+            return
+        base_mods = (units.get(base_unit) or {}).get("modules") or {}
+        if not base_mods:
+            return
+
+        def cw_files(rt) -> list[str]:
+            out, cw = [], rt.first_block("commonWeapons")
+            if cw is not None:
+                for w in cw.blocks("Weapon"):
+                    fn = Path((w.get("blk") or "").strip('"')).name
+                    if fn and not fn.lower().startswith("dummy_"):
+                        out.append(fn)
+            return out
+
+        try:
+            old_bullets = set().union(*(self.weapon_bullets(f) for f in cw_files(blktext.parse(self.unit_text(base_unit))))) if cw_files(blktext.parse(self.unit_text(base_unit))) else set()
+        except Exception:
+            old_bullets = set()
+        new_files = cw_files(root)
+        new_bullets = set().union(*(self.weapon_bullets(f) for f in new_files)) if new_files else set()
+
+        removals = set(veh.get("removeModules") or [])
+        for name, d in base_mods.items():
+            if d.get("ammoCount") and name in old_bullets and name not in new_bullets:
+                removals.add(name)
+        # 旧弹药的前置弹链包/改装件如果不再被其他保留改装件需要，也一起移除
+        changed = True
+        while changed:
+            changed = False
+            for name in list(removals):
+                req = (base_mods.get(name) or {}).get("reqModification")
+                reqs = [req] if isinstance(req, str) else (req or [])
+                for r in reqs:
+                    if r in base_mods and r not in removals:
+                        needed = False
+                        for on, od in base_mods.items():
+                            if on in removals:
+                                continue
+                            oreq = od.get("reqModification")
+                            if r in ([oreq] if isinstance(oreq, str) else (oreq or [])):
+                                needed = True
+                                break
+                        if not needed:
+                            removals.add(r)
+                            changed = True
+
+        extra = [list(p) for p in (veh.get("extraModules") or [])
+                 if isinstance(p, list) and len(p) == 2 and p[1] not in base_mods]
+        existing_extra = {p[1] for p in extra}
+        supplies = dict(veh.get("addModifications") or {})
+        meco = dict(veh.get("moduleEconomy") or {})
+        retained = {n: d for n, d in base_mods.items() if n not in removals}
+        missing = sorted(b for b in new_bullets if b not in retained and b not in existing_extra and b not in supplies)
+
+        donor_map = {}
+        remaining = set(missing)
+        if remaining:
+            for uid, info in units.items():
+                mods = info.get("modules") or {}
+                for b in list(remaining):
+                    if b in mods and mods[b].get("ammoCount"):
+                        donor_map[b] = (uid, b)
+                        remaining.discard(b)
+                if not remaining:
+                    break
+
+        def add_chain(uid: str, name: str, seen=None):
+            seen = seen if seen is not None else set()
+            if name in seen:
+                return
+            seen.add(name)
+            d = ((units.get(uid) or {}).get("modules") or {}).get(name)
+            if d is None:
+                return
+            if name not in base_mods and name not in existing_extra and name not in supplies:
+                extra.append([uid, name])
+                existing_extra.add(name)
+            req = d.get("reqModification")
+            for r in ([req] if isinstance(req, str) else (req or [])):
+                add_chain(uid, r, seen)
+
+        for b in missing:
+            if b in donor_map:
+                uid, name = donor_map[b]
+                add_chain(uid, name)
+                continue
+            # 自定义 MOD 弹药：从已读取 MOD 的 addModifications / extraModules 复制
+            donor_entry = None
+            for e in list(self._mod_units.values()) + [{"info": {"modFields": {}}}]:
+                adds = (e["info"].get("modFields") or {}).get("addModifications") or {}
+                if b in adds:
+                    donor_entry = e
+                    supplies[b] = copy.deepcopy(adds[b])
+                    break
+            if donor_entry is not None:
+                fields = donor_entry["info"].get("modFields") or {}
+                for pair in fields.get("extraModules") or []:
+                    if not (isinstance(pair, list) and len(pair) == 2):
+                        continue
+                    src, nm = pair
+                    if nm in base_mods or nm in existing_extra:
+                        continue
+                    if ((units.get(src) or {}).get("modules") or {}).get(nm) is not None:
+                        extra.append([src, nm])
+                        existing_extra.add(nm)
+                # m1agds 这类武器 BLK 用了目录里没有的弹名，靠自带 extraModules/moduleEconomy 供弹：
+            # 换装它的武器时一并借入这些改装件，避免进游戏有炮无弹。
+            if b in remaining:
+                donor_ids = set()
+                for fn in new_files:
+                    low = fn.lower()
+                    for dmid, assets in self._mod_assets_by_mod.items():
+                        if any(Path(str(a.get("target") or "")).name.lower() == low for a in assets):
+                            donor_ids.add(dmid)
+                for e in self._mod_units.values():
+                    if e["mod"].get("id") not in donor_ids:
+                        continue
+                    df = e["info"].get("modFields") or {}
+                    for pair in df.get("extraModules") or []:
+                        if not (isinstance(pair, list) and len(pair) == 2):
+                            continue
+                        src, nm = pair
+                        if nm in base_mods or nm in existing_extra:
+                            continue
+                        if ((units.get(src) or {}).get("modules") or {}).get(nm) is not None:
+                            extra.append([src, nm])
+                            existing_extra.add(nm)
+                    for k, v in (df.get("addModifications") or {}).items():
+                        if k in new_bullets and k not in base_mods and k not in existing_extra and k not in supplies:
+                            supplies[k] = copy.deepcopy(v)
+                    for k, v in (df.get("moduleEconomy") or {}).items():
+                        meco.setdefault(k, copy.deepcopy(v))
+
+        if removals:
+            veh["removeModules"] = sorted(removals)
+        if extra:
+            veh["extraModules"] = extra
+        if supplies:
+            veh["addModifications"] = supplies
+        if meco:
+            veh["moduleEconomy"] = meco
+
     def create_mod(self, unit: str, mod_id: str, mod_name: str, version: str, edits: dict) -> dict:
         mod_id = (mod_id or "").strip().lower()
         if not re.match(r"^[a-z][a-z0-9_]{0,47}$", mod_id) or len(mod_id) < 2:
@@ -1047,6 +1245,10 @@ class Editor:
             return {"ok": False, "error": f"新载具 id 超长（{len(new_unit)}/48），请把模组 id 缩短到 {48 - len(src_base) - 5} 位以内"}
         root = blktext.parse(self.unit_text(unit))
         applied = []
+        try:
+            raw_units = json.loads((self.game_dir / "data" / "unit-catalog.json").read_text("utf-8-sig")).get("units", {}) or {}
+        except Exception:
+            raw_units = {}
 
         b = edits.get("basic") or {}
         def set_root(k, v):
@@ -1136,7 +1338,7 @@ class Editor:
                 old = Path((wblk.get("blk") or "").strip('"')).name
                 if fname == old:
                     continue
-                wblk.set("blk", blktext.fmt_str(f"gameData/Weapons/groundModels_weapons/{fname}"), "t")
+                wblk.set("blk", blktext.fmt_str(self.weapon_ref(fname)), "t")
                 m = self.weapon_meta(fname)
                 # 同步武器音量/射速相关的音效字段留在武器 BLK 内，单位 BLK 无需额外字段；
                 # 机枪/机炮的 bullets 数量沿用基型设置。
@@ -1188,7 +1390,7 @@ class Editor:
                     "status": "consumed" if p.get("consumed") else "active",
                 })
         if clean_placements:
-            applied.append(f"ERA 实物装配 {len(clean_placements)} 块（已写入 era_placements.json，含真实型号/防护数据；游戏内实体砖暂不注入）")
+            applied.append(f"ERA 实物装配 {len(clean_placements)} 块（写入模型/碰撞并配置真实防护）")
 
         # 外车武器挂载（工坊预览/导出记录；游戏内实体模型/挂点暂不注入）
         mounted_weapons = edits.get("mountedWeapons") or []
@@ -1241,27 +1443,116 @@ class Editor:
                 root.set("model", blktext.fmt_str(model_edit), "t")
                 applied.append(f"model -> {model_edit}")
 
+        # ERA 模型：生成独立的 pkg_local GRP3 自定义模型，不改游戏原版模型/缓存
+        era_bake = None
+        if clean_placements and ENABLE_ERA_BAKE:
+            if (self.game_dir / "Mod" / mod_id).exists():
+                return {"ok": False, "error": f"Mod/{mod_id} 已存在，请换一个模组 id"}
+            model_name = (root.get("model") or "").strip().strip('"').split("/")[-1].rsplit(".", 1)[0]
+            if not model_name:
+                return {"ok": False, "error": "载具 BLK 缺少 model 字段，无法烘焙 ERA"}
+            grp_rel = None
+            if self.studio is not None:
+                try:
+                    ref = self.studio.resolve_model(model_name)
+                    if ref is not None:
+                        grp_rel = ref.grp
+                except Exception:
+                    grp_rel = None
+            from . import era_bake as _era_bake
+            need_tids = {str(it.get("templateId") or it.get("eraClass") or "") for it in clean_placements}
+            if self.studio is not None and any(tid and _era_bake._find_template_glb(self.cache_dir, tid) is None for tid in need_tids):
+                try:
+                    self.studio.export_era_templates()
+                except Exception:
+                    pass
+            era_bake = _era_bake.bake_era_into_game(self.game_dir, self.cache_dir, model_name,
+                                                    clean_placements, grp_rel, mod_id=mod_id)
+            if not era_bake.get("ok"):
+                return {"ok": False, "error": (era_bake.get("error") or "ERA 模型烘焙失败") + "；未创建模组"}
+            out_model = era_bake.get("outModel")
+            if out_model and out_model != model_name:
+                root.set("model", blktext.fmt_str(out_model), "t")
+                applied.append(f"model -> {out_model}（pkg_local 独立 ERA 模型）")
+            applied.append(f"ERA 已烘焙 {len(era_bake.get('mapping') or [])} 块外观 + 碰撞盒到 pkg_local："
+                           + str(era_bake.get("grp") or ""))
+            # 按真实 ERA 型号给被修改的宿主节点写入防护字段（保持原 DamageParts 结构不变）
+            preset_defs = self.era_presets()
+            host_cls = {}
+            for it, mp in zip(clean_placements, era_bake.get("mapping") or []):
+                cls = str(it.get("eraClass") or "")
+                cname = mp.get("collision")
+                if cname and cls in preset_defs:
+                    host_cls[cname] = cls
+            if dp is not None and host_cls:
+                patched = {}
+
+                def _walk_set(node):
+                    for c in node.children:
+                        if c.is_block:
+                            cls = host_cls.get(c.key)
+                            if cls:
+                                fields = (preset_defs.get(cls) or {}).get("fields") or {}
+                                for k, fv in fields.items():
+                                    c.set(k, fv.get("raw"), fv.get("typ"))
+                                patched.setdefault(cls, 0)
+                                patched[cls] += 1
+                            else:
+                                _walk_set(c)
+
+                _walk_set(dp)
+                if patched:
+                    applied.append("真实 ERA 防护写入 DamageParts："
+                                   + "、".join(f"{k}×{v}" for k, v in patched.items()))
+
         # 载具条目（vehicles.json）
+        src_veh = {}
+        if mod_src_entry:
+            try:
+                arr = json.loads((Path(mod_src_entry["mod"]["path"]) / "vehicles.json").read_text("utf-8-sig"))
+                src_veh = next((x for x in arr if isinstance(x, dict) and x.get("id") == unit), {}) or {}
+            except Exception:
+                src_veh = {}
+        src_info = mod_src_entry["info"] if mod_src_entry else {}
         veh = {
             "id": new_unit,
             "base": src_base,
-            "displayName": (edits.get("displayName") or f"{edits.get('baseName', unit)} 改").strip(),
+            "displayName": (edits.get("displayName") or src_info.get("displayName")
+                            or f"{edits.get('baseName', unit)} 改").strip(),
             "nativeFile": f"native/{new_unit}.blk",
         }
-        if edits.get("rank") not in (None, ""):
-            veh["rank"] = int(edits["rank"])
-        if edits.get("battleRating") not in (None, ""):
-            veh["battleRating"] = float(edits["battleRating"])
-        if edits.get("silver") not in (None, ""):
-            veh["silver"] = int(edits["silver"])
-        if edits.get("research") not in (None, ""):
-            veh["research"] = int(edits["research"])
+        # 源 MOD 自己设定的等级/权重/研发价默认沿用（如 zbd100 rank 8 + economySource cn_vt_4）
+        for key, cast, src_val in (
+            ("rank", int, src_veh.get("rank", src_info.get("rank"))),
+            ("battleRating", float, src_veh.get("battleRating", src_info.get("br"))),
+            ("silver", int, src_veh.get("silver")),
+            ("research", int, src_veh.get("research")),
+        ):
+            if edits.get(key) not in (None, "") and not (key == "rank" and edits.get(key) == ""):
+                veh[key] = cast(edits[key])
+            elif src_val not in (None, ""):
+                veh[key] = cast(src_val)
         # 源载具是 0.9.5+ MOD 时，保留其额外载具字段（previousUnit/newReleaseBadge/economySource 等）；
         # 是否真正写入由下一步按当前版本 mod_loader 白名单决定。
         if mod_src_entry:
             for k, v in (mod_src_entry["info"].get("modFields") or {}).items():
                 if k not in veh:
                     veh[k] = copy.deepcopy(v)
+        else:
+            # 和 zbd100 一样给基础载具变体指定研发前置，保证在科技树里挂在基型前面
+            base_u = raw_units.get(src_base) or {}
+            prev = base_u.get("previousUnit")
+            if prev and "previousUnit" not in veh and "techTreeBeside" not in veh and "techTreeFolderWith" not in veh:
+                prev_u = raw_units.get(prev) or {}
+                new_rank = int(veh.get("rank", base_u.get("rank") or 0) or 0)
+                if (prev_u.get("inShop") and prev_u.get("normalResearch")
+                        and prev_u.get("country") == base_u.get("country")
+                        and prev_u.get("shopGroup") == base_u.get("shopGroup")
+                        and int(prev_u.get("rank") or 0) <= new_rank):
+                    veh["previousUnit"] = prev
+            if base_u and (w_edits or mounted_weapons):
+                self._sync_weapon_modules(veh, root, src_base,
+                                          [str(m.get("sourceUnit") or "") for m in clean_mounts])
 
         # 版本适配：按当前游戏 backend/mod_loader.py 的白名单过滤字段，避免多写字段导致整包加载失败
         from .version_compat import detect_game_compat, filter_vehicle_fields
@@ -1270,22 +1561,29 @@ class Editor:
         if dropped_fields:
             applied.append("按当前版本 mod_loader 白名单省略字段：" + "、".join(dropped_fields))
 
-        # 源载具来自他人 MOD 且引用了该 MOD 自带的武器 BLK：复制到新模组的武器命名空间并改写引用路径
+        # 任何引用 mod_<旧模组>/<武器>.blk 的槽位（源 MOD 武器、供体导弹、武器页换装的 MOD 武器）
+        # 都复制到本模组的 native/weapons/ 命名空间，并登记进 mod.json 的 nativeFiles，
+        # 结构同 zbd100 / m1agds：单位 BLK 引用与 nativeFiles.target 完全一致。
         blk_out = blktext.to_text(root)
         carried_weapons = []
-        if mod_src_entry:
-            old_mod_id = mod_src_entry["mod"].get("id", "")
-            for asset in self._mod_assets_by_mod.get(old_mod_id, []):
-                old_target = asset["target"]
-                old_fn = Path(old_target).name
-                pat = re.compile(r"game[Dd]ata/weapons/mod_" + re.escape(old_mod_id) + r"/" + re.escape(old_fn), re.I)
-                new_target = f"gamedata/weapons/mod_{mod_id}/{old_fn.lower()}"
-                new_blk, n = pat.subn(new_target, blk_out)
-                if n:
-                    blk_out = new_blk
-                    carried_weapons.append({"source": f"native/weapons/{old_fn.lower()}",
-                                            "target": new_target, "text": asset["text"]})
-                    applied.append(f"随模组携带原 MOD 武器：{old_fn} → {new_target}")
+        seen_weapon_files = set()
+        mod_weapon_pat = re.compile(r'game[Dd]ata/weapons/mod_[a-z0-9_]+/[^"\s<>]+\.blk', re.I)
+
+        def _carry_mod_weapon(m):
+            old_ref = m.group(0)
+            fn = Path(old_ref).name
+            low = fn.lower()
+            text = self.weapon_text(fn)
+            if not text:
+                return old_ref
+            target = f"gamedata/weapons/mod_{mod_id}/{low}"
+            if low not in seen_weapon_files:
+                seen_weapon_files.add(low)
+                carried_weapons.append({"source": f"native/weapons/{low}", "target": target, "text": text})
+                applied.append(f"携带武器 BLK：{fn} → {target}")
+            return target
+
+        blk_out = mod_weapon_pat.sub(_carry_mod_weapon, blk_out)
 
         mod_dir = self.game_dir / "Mod" / mod_id
         if mod_dir.exists():
@@ -1298,7 +1596,9 @@ class Editor:
             "name": (mod_name or mod_id).strip(),
             "version": (version or "1.0.0").strip(),
             "description": f"由 WT 载具工坊生成：基于 {src_base} 的载具变体",
-            "defaultEnabled": False,
+            # 游戏内模组管理器在本机版本点击开关可能不写回 Mod/config.json；
+            # 新导出的模组默认启用，放进 Mod 后重启即可加载。
+            "defaultEnabled": True,
             "vehicles": "vehicles.json",
         }
         if carried_weapons:
@@ -1310,10 +1610,34 @@ class Editor:
         (mod_dir / "mod.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), "utf-8")
         (mod_dir / "vehicles.json").write_text(json.dumps([veh], ensure_ascii=False, indent=2), "utf-8")
         (mod_dir / "native" / f"{new_unit}.blk").write_text(blk_out, "utf-8", newline="\n")
+
+        # 本地化文件：结构参考 m1agds/names.json 与 weapon_names.json
+        base_meta = {}
+        if self.studio is not None:
+            base_meta = next((v for v in self.studio.vehicles() if v.get("id") == src_base), {}) or {}
+        display = str(veh.get("displayName") or unit)
+        cls_zh = base_meta.get("classLabel") or base_meta.get("className") or "载具"
+        cls_raw = str(base_meta.get("className") or "").lower()
+        cls_en = "SPAA" if "spaa" in cls_raw else ("Light Tank" if "light" in cls_raw else "Tank")
+        (mod_dir / "names.json").write_text(json.dumps({
+            new_unit: {"full": display, "short": display, "full_en": display, "short_en": display,
+                       "class": cls_zh, "class_en": cls_en}
+        }, ensure_ascii=False, indent=2), "utf-8")
+        if carried_weapons:
+            wnames = {}
+            for w in carried_weapons:
+                stem = Path(w["target"]).stem
+                mm = self.weapon_meta(Path(w["target"]).name).get("caliberMm")
+                title = stem.replace("_", " ")
+                label = (f"{mm:g} 毫米 " if isinstance(mm, (int, float)) and mm else "") + title
+                wnames[f"weapons/{stem}"] = {"zh": label, "en": title}
+                wnames[f"weapons/{stem}/short"] = {"zh": title, "en": title}
+            if wnames:
+                (mod_dir / "weapon_names.json").write_text(json.dumps(wnames, ensure_ascii=False, indent=2), "utf-8")
         if clean_placements:
             (mod_dir / "era_placements.json").write_text(json.dumps({
-                "unit": unit, "newUnit": new_unit, "note": "WT 载具工坊 ERA 实物装配数据（真实 ERA 型号/贴点方位/模型来源/本车 DamageParts 防护值；工坊预览与模拟用，不向游戏 DM 注入新增实体砖）",
-                "placements": clean_placements,
+                "unit": unit, "newUnit": new_unit, "note": "WT 载具工坊 ERA 实物装配数据：导出时已把实体砖烘焙进 pkg_local 独立模型与碰撞盒，并在 DamageParts 写入对应型号的真实 ERA 防护字段",
+                "bakedModel": (era_bake or {}).get("outModel"), "placements": clean_placements,
             }, ensure_ascii=False, indent=2), "utf-8")
         if clean_mounts:
             (mod_dir / "mounted_weapons.json").write_text(json.dumps({

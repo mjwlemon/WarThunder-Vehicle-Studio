@@ -273,13 +273,17 @@ def postprocess_glb(glb_path: Path, status=print) -> int:
             continue
         dst = src.with_suffix(".png")
         if not dst.is_file() or dst.stat().st_mtime < src.stat().st_mtime:
-            with Image.open(src) as im:
-                if max(im.size) > 2048:
-                    im.thumbnail((2048, 2048))
-                if im.mode in ("RGBA", "LA") and im.getextrema()[-1][0] < 255:
-                    im.save(dst, "PNG", optimize=True)
-                else:
-                    im.convert("RGB").save(dst, "PNG", optimize=True)
+            try:
+                with Image.open(src) as im:
+                    if max(im.size) > 2048:
+                        im.thumbnail((2048, 2048))
+                    if im.mode in ("RGBA", "LA") and im.getextrema()[-1][0] < 255:
+                        im.save(dst, "PNG", optimize=True)
+                    else:
+                        im.convert("RGB").save(dst, "PNG", optimize=True)
+            except Exception as e:
+                status(f"贴图 {src.name} 解码失败，已跳过：{type(e).__name__}: {e}")
+                continue
         img["uri"] = uri[:-4] + ".png"
         converted += 1
     if converted:
@@ -530,9 +534,32 @@ class Studio:
     # ---------- 载具目录 ----------
     def vehicles(self) -> list[dict]:
         if self._catalog is None:
-            p = self.game_dir / "data" / "unit-catalog.json"
-            raw = json.loads(p.read_text("utf-8"))
-            self._catalog = self.editor.vehicle_list(raw.get("units", {}))
+            from .mod_reader import read_mod_package
+            raw = json.loads((self.game_dir / "data" / "unit-catalog.json").read_text("utf-8-sig"))
+            raw_units = raw.get("units", {}) or {}
+            items = self.editor.vehicle_list(raw_units)
+            base_map = {v["id"]: v for v in items}
+            seen = set(base_map)
+            # 自动读取游戏 Mod 文件夹里的全部有效 MOD（含 0.9.5+ 自带的 m1agds / zbd100），
+            # 按基型所属国家并入普通载具列表；Examples 等无 mod.json 的子目录自然跳过。
+            mod_root = self.game_dir / "Mod"
+            if mod_root.is_dir():
+                for src in sorted(mod_root.iterdir()):
+                    if not (src.is_dir() and (src / "mod.json").is_file()):
+                        continue
+                    try:
+                        res = read_mod_package(str(src), base_map, raw_units,
+                                               editor=self.editor, decoder=self.editor.decoder, in_country=True)
+                    except Exception:
+                        continue
+                    if not res.get("ok"):
+                        continue
+                    self.editor.register_mod(res["mod"], res["vehicles"], res["unitTexts"], res["weapons"])
+                    for v in res["vehicles"]:
+                        if v["id"] not in seen:
+                            items.append(v)
+                            seen.add(v["id"])
+            self._catalog = self.editor.sort_vehicle_list(items)
         return self._catalog
 
     # ---------- 外部 MOD 载具（其他人给的文件夹 / ZIP） ----------
@@ -552,6 +579,8 @@ class Studio:
                 return res
             mod = res["mod"]
             mod_id = mod["id"]
+            if any(v.get("isAutoMod") and v.get("modId") == mod_id for v in self.vehicles()):
+                return {"ok": False, "error": f"模组「{mod_id}」已在 Mod 文件夹中自动载入，请直接在国家列表中选择，无需重复读取。"}
             old_ids = {v["id"] for v in self.editor.mod_vehicles() if v.get("modId") == mod_id}
             self.editor.register_mod(mod, res["vehicles"], res["unitTexts"], res["weapons"])
             new_ids = {v["id"] for v in res["vehicles"]}
@@ -805,7 +834,8 @@ class Studio:
             safe = re.sub(r"[^a-zA-Z0-9_\-]", "_", unit)
             out_dir = self.out_dir / safe
             glb = out_dir / f"{safe}.glb"
-            if not force and glb.is_file() and glb.stat().st_size > 1000:
+            cache_ver = out_dir / ".render_cache_v2"
+            if not force and glb.is_file() and glb.stat().st_size > 1000 and cache_ver.is_file():
                 postprocess_glb(glb, self.status)
                 return {"ok": True, "unit": unit, "url": f"/exports/{safe}/{safe}.glb",
                         "bytes": glb.stat().st_size, "cached": True, "seconds": 0}
@@ -848,6 +878,10 @@ class Studio:
             if produced.resolve() != glb.resolve():
                 os.replace(produced, glb)
             postprocess_glb(glb, self.status)
+            try:
+                cache_ver.write_text("2", "utf-8")
+            except Exception:
+                pass
             return {"ok": True, "unit": unit, "url": f"/exports/{safe}/{safe}.glb",
                     "bytes": glb.stat().st_size, "cached": False,
                     "seconds": round(time.time() - t0, 1), "model": ref.name, "grp": ref.grp}

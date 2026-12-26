@@ -34,6 +34,10 @@ _PLAIN_STR_EXTRA = ("shopAnchor", "techTreeBeside", "techTreeFolderWith", "exclu
 _UNIT_REF_EXTRA = ("previousUnit", "economySource")
 FAMILY_BY_GROUP = {"army": "tankmodels", "aviation": "flightmodels", "helicopters": "flightmodels",
                    "ships": "ships", "boats": "ships"}
+COUNTRY_ZH = {"country_usa": "美国", "country_germany": "德国", "country_ussr": "苏联",
+              "country_britain": "英国", "country_japan": "日本", "country_china": "中国",
+              "country_italy": "意大利", "country_france": "法国", "country_sweden": "瑞典",
+              "country_israel": "以色列"}
 
 
 def safe_relative(value, what="模组文件路径") -> str:
@@ -211,7 +215,7 @@ def _decode_blk(raw: bytes, label: str, decoder=None) -> str:
 
 
 def read_mod_package(raw_path: str, base_infos: dict[str, dict], raw_catalog_units: dict,
-                     editor=None, decoder=None) -> dict:
+                     editor=None, decoder=None, in_country: bool = False) -> dict:
     """读取并校验 MOD。
 
     参数：
@@ -219,7 +223,9 @@ def read_mod_package(raw_path: str, base_infos: dict[str, dict], raw_catalog_uni
       base_infos: 游戏本体载具信息表（studio.vehicles() 的 id -> item）；
       raw_catalog_units: data/unit-catalog.json 的 units 原始字典（校验分体/存在性）；
       editor: Editor（用于读取未写 nativeFile 的基型单位 BLK）；
-      decoder: WopDecoder（可选，用于解码二进制 native BLK）。
+      decoder: WopDecoder（可选，用于解码二进制 native BLK）；
+      in_country: True 时按基型所属国家并入普通载具列表（自动读取 Mod 文件夹用），
+                  否则放入「其他载具」。
 
     返回 {"ok": bool, ...}；成功时包含 mod 元信息、vehicles、unit_texts、weapons。
     """
@@ -372,15 +378,22 @@ def read_mod_package(raw_path: str, base_infos: dict[str, dict], raw_catalog_uni
                     text = editor.unit_text(base)
 
                 info = copy.deepcopy(base_info)
+                if in_country:
+                    country = str(extra_fields.get("country") or base_info.get("country") or "country_other")
+                    country_label = (base_info.get("countryLabel") if country == base_info.get("country")
+                                     else COUNTRY_ZH.get(country, country))
+                else:
+                    country, country_label = "country_other", "其他载具"
                 info.update({
                     "id": uid,
                     "name": display,
                     "displayName": display,
                     "rank": rank,
                     "br": br,
-                    "country": "country_other",
-                    "countryLabel": "其他载具",
-                    "isMod": True,
+                    "country": country,
+                    "countryLabel": country_label,
+                    "isMod": not in_country,
+                    "isAutoMod": in_country,
                     "modId": mod_id,
                     "modName": mod_name,
                     "modVersion": version,

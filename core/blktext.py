@@ -138,3 +138,21 @@ def to_text(root: Item) -> str:
     for ch in root.children:
         emit(ch, 0)
     return "\n".join(out) + "\n"
+
+
+def fmt_num(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    try:
+        f = float(v)
+    except Exception:
+        return str(v)
+    if f == int(f) and abs(f) < 1e12:
+        return str(int(f))
+    return ("%.6g" % f)
+
+
+def fmt_str(v) -> str:
+    return '"' + str(v).replace('"', '\\"') + '"'
