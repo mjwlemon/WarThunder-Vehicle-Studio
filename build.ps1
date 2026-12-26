@@ -13,7 +13,7 @@ python -m PyInstaller --noconfirm --clean --onedir --noconsole --name WTVehicleS
   --add-data 'vendor\loc;vendor\loc' `
   --collect-submodules parse --collect-submodules util --collect-submodules wtx `
   --hidden-import wtx.assets --hidden-import webview.platforms.winforms --hidden-import PIL._imaging --hidden-import zstandard `
-  --hidden-import core.era_real --hidden-import core.exporter --hidden-import core.ammo --hidden-import core.editor --hidden-import core.version_compat --hidden-import core.mod_reader --hidden-import core.sound_bank `
+  --hidden-import core.era_real --hidden-import core.era_bake --hidden-import core.exporter --hidden-import core.ammo --hidden-import core.editor --hidden-import core.version_compat --hidden-import core.mod_reader --hidden-import core.sound_bank `
   --hidden-import construct --hidden-import blk --hidden-import blk.binary --hidden-import blk.text `
   --hidden-import vromfs --hidden-import vromfs.bin --hidden-import vromfs.vromfs `
   app.py
